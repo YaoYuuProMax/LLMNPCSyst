@@ -1,0 +1,148 @@
+# LLMNPCSyst 游戏开发者接入指南
+
+这个 demo 让游戏里的 NPC 和玩家聊天、从游戏提供的选项中做决定，并从已经发生的事情中积累记忆和经验。游戏端掌握存档、游戏时间和实际事件，后端负责组装角色上下文、调用 DeepSeek、校验结果并写入 MySQL。接入时，游戏只需要能发送 HTTP 请求和解析 JSON。
+
+## 1. 配置世界、场景和角色
+
+在 `main.py` 顶部将 `ACTIVE_GAME = "game1"` 改为目标目录名，然后重启 FastAPI。每个服务进程一次加载一个游戏，游戏端按所选配置发送场景和角色 ID。
+
+| 配置目录 | 用途 | 可用的场景 / 角色 ID |
+| --- | --- | --- |
+| `config/game1/` | 默认酒馆 demo，下文的命令使用此配置 | `tavern` / `innkeeper` |
+| `config/game2/` | 雪山气象站，用于测试切换 | `radio_room` / `operator` |
+| `config/template/` | 新游戏起点，复制整个目录为 `config/game3/`，修改 JSON 内容和文件名，再将全局变量改为 `"game3"` | 初始为 `example_scene` / `example_npc` |
+
+切换配置后，各游戏仍共用同一个 MySQL 数据库。两个游戏如果使用相同的角色 ID，请让游戏端为存档 ID 添加游戏前缀（例如 `game2-save1`），以便分别保存记忆。
+
+下面的路径都相对于项目根目录。配置文件使用 UTF-8 JSON。场景和角色的 **文件名去掉最后的 `.json` 就是接口使用的 ID**。
+
+| 文件 | 内容 | 接入示例 |
+| --- | --- | --- |
+| `config/game1/world.json` | `description` 写共享世界背景 | 所有角色共用，启动时读取 |
+| `config/game1/scenes/tavern.json` | `description` 写地点及环境 | 请求传 `"scene_id": "tavern"` |
+| `config/game1/characters/innkeeper.json` | `name`、`persona`、`personality`、`speech_example` 分别写名字、身份背景、初始性格、台词示例 | 请求传 `"character_id": "innkeeper"` |
+
+例如，要在现有酒馆加入一名船夫，新建 `config/game1/characters/ferryman.json` 并写入：
+
+```json
+{
+  "name": "阿渡",
+  "persona": "在镇上摆渡十年，熟悉河道和码头的商贩。",
+  "personality": "谨慎，答应的事会记得。",
+  "speech_example": "坐稳了。水面看着平，底下的流可急着呢。"
+}
+```
+
+重启 FastAPI 后，游戏即可在 `tavern` 中与 `ferryman` 交互。新增场景也采用同样的方式，例如新建 `config/game1/scenes/dock.json`，写入 `{"description":"渡口边系着两条小船。"}`，重启后传 `scene_id="dock"`。初始角色设定由所有玩家共享，运行中产生的记忆按 **player_id + character_id** 保存，跨场景延续。需要独立进度的存档应使用不同的 `player_id`。
+
+## 2. 本地部署（Windows PowerShell）
+
+准备 Python（建议 3.11）、带 Compose 的 Docker Desktop，以及可用的 DeepSeek API Key。打开 Docker Desktop，在项目根目录执行以下步骤。
+
+1. 在根目录创建或编辑 `.env`。已有可用配置可以直接沿用。首次配置时替换前两项占位符，凭据仅保存在后端。
+
+   ```dotenv
+   MYSQL_PASSWORD=replace_with_your_database_password
+   DEEPSEEK_API_KEY=replace_with_your_deepseek_key
+   MYSQL_PORT=3307
+   ```
+
+2. 首次部署创建虚拟环境并安装依赖。已有环境可以跳过创建步骤。
+
+   ```powershell
+   py -3.11 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+
+3. 启动数据库，等 `docker compose ps` 显示 MySQL 为 `healthy`。
+
+   ```powershell
+   docker compose up -d mysql
+   docker compose ps
+   ```
+
+4. 在同一目录启动 API，保留该终端。
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+   ```
+
+看到 `Application startup complete` 后，打开 [交互式 API 文档](http://127.0.0.1:8000/docs)。默认部署供同机游戏端访问，基础地址为 `http://127.0.0.1:8000`。Compose 负责 MySQL，API 在宿主机运行。首次创建数据库卷时 MySQL 会执行 `db/` 中的初始化 SQL，API 启动时也会检查并创建聊天、行为和演化所需的表。
+
+日常停止 API 用 Ctrl+C，停止数据库用 `docker compose stop mysql`。再次启动时重复步骤 3、4。存档保存在 `mysql_data` 命名卷中，`docker compose down -v` 会删除该卷。已有卷沿用初始化时的数据库密码，单独修改 `.env` 不会更新数据库用户密码。
+
+## 3. 跑一次完整交互
+
+另开一个 PowerShell 终端。下面三段可依次复制执行。示例使用自带的酒馆老板，每次执行第一段都会创建一个新的测试玩家。游戏引擎接入时，发送相同字段的 JSON 即可。
+
+```powershell
+$base = 'http://127.0.0.1:8000'
+$npc = @{ player_id = [guid]::NewGuid().ToString(); character_id = 'innkeeper' }
+function Send-Npc($path, $payload) {
+    $body = [Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Depth 8))
+    $r = Invoke-WebRequest -UseBasicParsing -Uri "$base$path" -Method Post -Body $body -ContentType 'application/json; charset=utf-8'
+    [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
+}
+$speech = Send-Npc '/npc/chat/message' ($npc + @{
+    scene_id = 'tavern'; request_id = 'chat-1'; game_minute = 60
+    message = '掌柜的，今天有什么热乎的？'
+})
+$speech.reply
+```
+
+游戏显示 `reply`。需要角色做决定时，游戏列出此刻能执行的动作，收到响应后按整数 `option_key` 分派。后端也返回选项原文 `option` 和选择理由 `reason`。
+
+```powershell
+$choice = Send-Npc '/npc/behavior/choose' ($npc + @{
+    scene_id = 'tavern'; request_id = 'serve-1'; description = '给刚进门的客人端点什么？'
+    options = @(@{ key = 1; description = '端热茶' }, @{ key = 2; description = '端热汤' })
+})
+$choice
+$outcome = switch ($choice.option_key) {
+    1 { '客人喝了热茶，向掌柜道谢。' }
+    2 { '客人喝完热汤，又要了一碗。' }
+}
+Send-Npc '/npc/behavior/feedback' ($npc + @{ request_id = 'serve-1'; feedback = $outcome })
+```
+
+这里用 `switch` 模拟游戏执行结果。正式接入时传回游戏里实际发生的事，反馈使用原决定的 `request_id`。最后可以查看这条行为记录，再让角色根据反馈总结经验：
+
+```powershell
+Invoke-RestMethod "$base/npc/behavior/history?player_id=$($npc.player_id)&character_id=innkeeper"
+Send-Npc '/npc/evolution/learn' ($npc + @{ request_id = 'learn-1' })
+```
+
+`processed_request_ids` 列出本次处理的决定 ID，`lessons` 给出提炼的经验。证据不足时经验列表可以为空。后续聊天和选择都会由后端自动带上已有经验、性格变化、记忆摘要及近期行为。
+
+## 4. 按游戏事件选择接口
+
+下表的 POST 请求都带 `player_id`、`character_id`、`request_id`。表中路径相对于基础地址。聊天请求另带 `scene_id` 和非负整数 `game_minute`（从开局起累计，同一玩家与角色之间可相等，不能倒退）。聊天中的三个发言接口均可选传 `player_returned: true` 标记本次返回。
+
+| 游戏何时调用 | 接口（POST） | 额外字段与结果 |
+| --- | --- | --- |
+| 玩家说话 | `/npc/chat/message` | 传 `message`，显示返回的 `reply` |
+| NPC 主动搭话 | `/npc/chat/accost` | 返回开场台词 `reply` |
+| NPC 身边发生了事 | `/npc/chat/idle` | 传 `key, event`，同一 key 可追加新进展，返回 `recorded` |
+| 安排可透露的剧情线索 | `/npc/chat/lead` | 传唯一 `key`、事件 `event`、线索 `clue`、透露条件 `disclose_when`、意愿 `willingness`（0 等玩家问，1 可暗示，2 可主动说），返回 `recorded` |
+| 玩家离开或返回 | `/npc/chat/slot` | 传 `boundary`，取 `left` 或 `returned`，返回 `recorded` |
+| 游戏准备结束对话 | `/npc/chat/wrapup` | 传 `mode`（`required` 必须收尾，`optional` 由角色判断），可附 `reason, message`。按 `end_dialogue` 关闭对话；可选收尾时 `reply` 可以为 null |
+| NPC 面临有限选项 | `/npc/behavior/choose` | 传 `scene_id, description, options`。至少一个选项，每项包含互不重复的整数 `key` 和 `description` |
+| 游戏已执行决定 | `/npc/behavior/feedback` | 沿用该决定 ID，传字符串 `feedback`，成功返回 `{"recorded":true}` |
+| 积累了较长聊天历史 | `/npc/evolution/compress` | 仅传三个公共字段。保留最近 20 条聊天记录，更早的未压缩记录每满 10 条生成一个摘要。首次至少需要 30 条记录；数量不足时返回 `{"summaries":[]}`。原始记录保留 |
+| 发生可能影响性格的重要事件 | `/npc/evolution/personality` | 加传 `event`，例如“渡口被淹后，老板收留了三户人家”。返回 `change`（一句变化描述，或 null） |
+| 一轮行为反馈已结算 | `/npc/evolution/learn` | 仅传三个公共字段。处理已反馈且尚未学习的决定，返回处理范围和经验，每条经验附来源决定 ID |
+
+查询行为记录使用 **GET** `/npc/behavior/history?player_id=…&character_id=…`。每项包含原请求 `request`、决定 `behavior` 和 `feedback`，尚未回传时反馈为 null。三个演化接口均由游戏显式触发，可在章节结算等时点分别调用。
+
+## 5. 重试与排查
+
+| 现象 | 游戏端或开发者的处理方式 |
+| --- | --- |
+| 超时，无法确定是否写入 | 原样重发同一请求，保留 `request_id`。每个新事件分配新 ID；再次触发学习或压缩也要使用新 ID，否则会取回上次结果 |
+| 404 | 对照配置文件名检查角色和场景 ID；反馈时还要核对玩家、角色及原决定 ID |
+| 409 | 查看响应中的 `detail`。输入冲突时检查 ID 复用、游戏时间、重复线索或不同反馈；若提示历史被并发更新，按提示重发同一请求 |
+| 422 | 在 `/docs` 核对必填字段、额外字段与类型，尤其是选项 key 应为 JSON 整数 |
+| 502 | 查看 API 终端日志，检查模型连接、凭据和模型输出校验；恢复后使用原请求重试 |
+| 数据库启动失败 | 运行 `docker compose ps` 和 `docker compose logs mysql`，核对端口及密码 |
+
+更多可运行示例见 [聊天测试手册](NPC_CHAT_TESTING.md) 和 [行为接口说明](NPC_BEHAVIOR.md)。当前版本的完整请求及响应结构也可从运行中的 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json) 获取。

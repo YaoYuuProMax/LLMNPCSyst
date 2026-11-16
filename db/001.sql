@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS chat_turns (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ player_id VARCHAR(64) NOT NULL,
+ character_id VARCHAR(64) NOT NULL,
+ scene_id VARCHAR(64) NOT NULL,
+ player_text TEXT NOT NULL,
+ npc_reply MEDIUMTEXT NOT NULL,
+ created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),
+ INDEX idx_history(player_id,character_id,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
