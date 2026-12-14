@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NPC Studio · 开发者工作台</title>
+<link rel="stylesheet" href="/studio/style.css">
+<aside>
+  <div class="logo"><svg width="34" height="34" viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="10" fill="#52dfc0"/><path d="M9 26V10l9 8 9-8v16l-9-8" stroke="#103132" stroke-width="3" stroke-linejoin="round"/></svg>NPC Studio</div>
+  <div class="project"><small>当前项目</small><strong id="game">…</strong></div>
+  <nav id="tree"></nav>
+  <a href="/docs" target="_blank" rel="noopener">API 文档 ↗</a>
+</aside>
+<main>
+  <header><span>开发者工作台　/　<b id="crumb"></b></span><small id="status"></small></header>
+  <div class="columns">
+    <section>
+      <div class="row"><h1 id="title">加载中…</h1><button id="save" class="primary" disabled>保存配置</button></div>
+      <p id="path"></p>
+      <div class="card">
+        <div class="row tabs"><div><button id="formTab" class="active">表单编辑</button><button id="jsonTab">JSON</button></div><button id="reset">还原</button></div>
+        <div id="fields"></div>
+        <textarea id="source" spellcheck="false" hidden aria-label="JSON 配置"></textarea>
+      </div>
+      <p id="notice" role="status"></p>
+    </section>
+    <article>
+      <div class="row"><h2>接口调试</h2><button id="fresh">新建存档</button></div>
+      <p id="hint"></p>
+      <form id="api">
+        <div class="pair"><label>测试角色<select id="character"></select></label><label>所在场景<select id="scene"></select></label></div>
+        <div class="pair"><label>玩家 ID<input id="player" maxlength="64" required></label><label id="clock">游戏分钟<input id="minute" type="number" value="0" min="0" required></label></div>
+        <label>调用接口<select id="operation"></select></label>
+        <code id="endpoint"></code>
+        <div id="params"></div>
+        <div class="row actions"><button type="button" id="copy">复制请求</button><button class="primary" id="send">发送请求 ↗</button></div>
+        <details><summary>请求预览</summary><pre id="preview"></pre></details>
+      </form>
+      <div class="row"><h3>调用记录</h3><button id="clear">清空显示</button></div>
+      <div id="logs" aria-live="polite"></div>
+    </article>
+  </div>
+</main>
+<dialog id="dialog"><form id="create">
+  <h2 id="newTitle"></h2>
+  <label>文件 ID<input id="newKey" maxlength="64" required placeholder="例如 ferryman"></label>
+  <p>保存后，游戏通过这个 ID 引用配置。</p>
+  <div class="row"><button type="button" id="cancel">取消</button><button class="primary">开始编辑</button></div>
+</form></dialog>
+<script src="/studio/app.js"></script>
+</html>

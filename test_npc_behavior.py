@@ -17,7 +17,7 @@ class BehaviorFlowTest(unittest.TestCase):
         self.addCleanup(pool.db.close)
         message = SimpleNamespace(content='{"option_key":"7","reason":"hungry"}')
         create = AsyncMock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=message)]))
-        state = SimpleNamespace(pool=pool, characters={"npc": {}}, scenes={"inn": {}}, world="town",
+        state = SimpleNamespace(gate=main.RequestGate(), pool=pool, characters={"npc": {}}, scenes={"inn": {}}, world="town",
                                 client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
         game = TestClient(main.app)
         choose = "/npc/behavior/choose"

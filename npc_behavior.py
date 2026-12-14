@@ -75,6 +75,11 @@ async def choose(request: DecisionRequest, http: Request):
     state = http.app.state
     if request.scene_id not in state.scenes or request.character_id not in state.characters:
         raise HTTPException(404, "Unknown scene or character")
+    async with state.gate.hold(request):
+        return await decide(state, request)
+
+
+async def decide(state, request):
     cached = await run_in_threadpool(store.lookup, state.pool, request)
     if cached is not None:
         return cached
@@ -103,4 +108,6 @@ async def choose(request: DecisionRequest, http: Request):
 
 @router.post("/feedback", response_model=Receipt)
 async def feedback(request: Feedback, http: Request):
-    return await run_in_threadpool(store.record_feedback, http.app.state.pool, request)
+    state = http.app.state
+    async with state.gate.hold(request):
+        return await run_in_threadpool(store.record_feedback, state.pool, request)

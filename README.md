@@ -2,6 +2,24 @@
 
 这个 demo 让游戏里的 NPC 和玩家聊天、从游戏提供的选项中做决定，并从已经发生的事情中积累记忆和经验。游戏端掌握存档、游戏时间和实际事件，后端负责组装角色上下文、调用 DeepSeek、校验结果并写入 MySQL。接入时，游戏只需要能发送 HTTP 请求和解析 JSON。
 
+## 开发者工作台
+
+安装项目依赖后，在项目根目录运行以下任一命令，打开 [NPC Studio](http://127.0.0.1:8010/studio/)。
+
+```powershell
+# 离线编辑配置、预览请求，不需要启动数据库
+.\.venv\Scripts\python.exe studio.py --offline
+
+# 在线调试，需先按下文配置 .env 并启动 MySQL
+.\.venv\Scripts\python.exe studio.py
+```
+
+1. 左侧选择世界观、场景或角色，点「＋」新增场景或角色。表单和 JSON 共用一份草稿，点击「保存配置」写入当前 ACTIVE_GAME 的文件。外部修改过文件时请先复制草稿再刷新。
+2. 右侧选择角色、场景和接口，填写参数后预览请求。复制按钮复制 POST 请求体或 GET 路径。在线模式可直接发送，查看下方的响应和请求记录。
+3. 测试时使用独立的玩家 ID，同一存档的游戏分钟不能倒退。选择行为后切到行为反馈，自动带入本页该玩家和角色最近一次行为的请求 ID。清空显示不会删除数据库记录。
+
+在线工作台自带 NPC 服务，保存立即对该进程生效。另行启动的游戏后端仍需重启才能读取修改。两者共用数据库，在线调用可能产生模型费用。仅在本机使用工作台，请勿对外代理。普通 `main:app` 不包含配置编辑接口。
+
 ## 1. 配置世界、场景和角色
 
 在 `main.py` 顶部将 `ACTIVE_GAME = "game1"` 改为目标目录名，然后重启 FastAPI。每个服务进程一次加载一个游戏，游戏端按所选配置发送场景和角色 ID。
@@ -123,7 +141,8 @@ Send-Npc '/npc/evolution/learn' ($npc + @{ request_id = 'learn-1' })
 | 玩家说话 | `/npc/chat/message` | 传 `message`，显示返回的 `reply` |
 | NPC 主动搭话 | `/npc/chat/accost` | 返回开场台词 `reply` |
 | NPC 身边发生了事 | `/npc/chat/idle` | 传 `key, event`，同一 key 可追加新进展，返回 `recorded` |
-| 安排可透露的剧情线索 | `/npc/chat/lead` | 传唯一 `key`、事件 `event`、线索 `clue`、透露条件 `disclose_when`、意愿 `willingness`（0 等玩家问，1 可暗示，2 可主动说），返回 `recorded` |
+| 加入可透露的剧情线索 | `/npc/chat/lead` | 传当前未使用的 `key`、线索背景 `event`、线索 `clue`、透露条件 `disclose_when`、意愿 `willingness`（0 等玩家问，1 可暗示，2 可主动说）。可选 `memory_event`，返回 `recorded` |
+| 移除已失效的线索 | `/npc/chat/lead/remove` | 传当前有效的线索 `key`，可选 `memory_event`，返回 `recorded`。移除后可以重新使用同一个 `key` |
 | 玩家离开或返回 | `/npc/chat/slot` | 传 `boundary`，取 `left` 或 `returned`，返回 `recorded` |
 | 游戏准备结束对话 | `/npc/chat/wrapup` | 传 `mode`（`required` 必须收尾，`optional` 由角色判断），可附 `reason, message`。按 `end_dialogue` 关闭对话；可选收尾时 `reply` 可以为 null |
 | NPC 面临有限选项 | `/npc/behavior/choose` | 传 `scene_id, description, options`。至少一个选项，每项包含互不重复的整数 `key` 和 `description` |
@@ -146,3 +165,33 @@ Send-Npc '/npc/evolution/learn' ($npc + @{ request_id = 'learn-1' })
 | 数据库启动失败 | 运行 `docker compose ps` 和 `docker compose logs mysql`，核对端口及密码 |
 
 更多可运行示例见 [聊天测试手册](NPC_CHAT_TESTING.md) 和 [行为接口说明](NPC_BEHAVIOR.md)。当前版本的完整请求及响应结构也可从运行中的 [OpenAPI JSON](http://127.0.0.1:8000/openapi.json) 获取。
+
+## 并发配置
+
+使用单个 Uvicorn worker 启动服务。聊天、行为选择、反馈和演化请求按 `(player_id, character_id)` 排队，从读取记忆到写入结果依次执行。不同玩家或不同 NPC 可以同时处理。行为历史查询可以直接读取已经提交的记录。
+
+可在项目的 `.env` 中设置以下参数，重启服务后生效。
+
+| 参数 | 默认值 | 含义 |
+| --- | --- | --- |
+| `NPC_CONCURRENCY` | 8 | 同时执行的写请求数 |
+| `NPC_MAX_PENDING` | 64 | 正在执行和排队的写请求总数，须大于或等于并发数 |
+
+达到接收上限时，新写请求返回 HTTP 503 和 `Retry-After: 1`。游戏端可等待至少一秒，再使用相同的请求内容和 `request_id` 重试。队列位于进程内，服务重启后，客户端也可以用原请求重试。多个 worker 或多个服务实例各自维护队列和限额。
+## 线索和事件怎么写
+
+加入或移除线索时，`memory_event` 只写简单的持有变化，例如「你持有了一瓶酒」或「你不再持有这瓶酒」。省略它时，只更新当前线索。线索背景、私有信息和透露条件用于当前提示词，移除后不再作为有效线索提供给 NPC。
+
+交易结果、物品去向和事情的经过请用 `/npc/chat/idle` 单独记录。例如，交付酒时先移除 `wine-year` 线索，再写事件「你把酒和铜钱一起换了间房」。谈崩后酒被巡捕没收，也移除同一个线索，事件则写「巡捕没收了你的酒」。如果谈崩后仍然持有酒，只需写谈判结果的事件，线索可以保留。
+
+## 多客人议价 Demo
+
+启动后端后运行 `python bargaining_inn.py`（该 Python 环境需安装 PyQt5）。
+新增角色配置后需要重启后端，使用 `game1` 配置。
+
+客人有行商老周、书生沈青和镖师林岚三位，每轮随机选择，连续两轮不会重复。
+窗口标题栏下的角色面板显示当前客人。房型、预算和携带物每轮重新生成。
+同一窗口内沿用玩家身份，每个角色按自己的角色 ID 独立保存记忆。
+成交或谈崩后会记录双方各自可见的结果，并调用记忆压缩接口；记录不足压缩门槛时保留原始记忆。
+记忆更新完成后才能进入下一轮；失败时点击“重试失败请求”继续。
+关闭窗口后重新启动视为新游戏，不会自动恢复上局身份。

@@ -1,0 +1,61 @@
+*{box-sizing:border-box}
+:root{font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;color:#182638;background:#f4f6f9;--mint:#087967;--line:#e2e7ee}
+body{margin:0;display:grid;grid-template-columns:226px 1fr;min-height:100vh}
+aside{background:#152133;color:#d9e2ee;padding:0 16px;display:flex;flex-direction:column;gap:22px}
+.logo,header,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.logo{font-size:21px;font-weight:650;color:white;letter-spacing:-.6px;justify-content:start;height:70px;padding:0 8px}
+.project{background:#213046;border:1px solid #314057;border-radius:10px;padding:10px 14px}
+.project strong{display:block;color:white;font-size:16px}
+aside small,nav .row{color:#a2b2c7;font-size:12px}
+nav .row{padding-left:10px;margin-top:15px;height:34px}
+nav .row:first-child{margin-top:0}
+nav .row button{font-size:19px;padding:0 8px}
+nav>button{text-align:left;width:100%;padding:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:10px;margin:2px 0}
+nav svg{width:17px;height:17px;flex:none}
+nav button:hover{background:#243449;color:white}
+nav .selected{color:#75f1d7;background:#1c403f}
+a{color:inherit;text-decoration:none;border-top:1px solid #304057;padding:18px 10px;margin-top:auto}
+main,section,article,.pair>*{min-width:0}
+header{background:white;height:70px;padding:0 3%;border-bottom:1px solid var(--line);color:#65748a}
+b{color:#243449}
+#status{background:#e6f7f1;color:var(--mint);padding:4px 12px;border-radius:20px}
+#status.off{background:#fff2d6;color:#895613}
+.columns{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(365px,1fr)}
+section,article{padding:30px clamp(20px,2.5vw,46px)}
+article{background:white;min-height:calc(100vh - 70px);border-left:1px solid var(--line)}
+h1,h2,h3{margin:0;overflow-wrap:anywhere;font-weight:650}
+h1{font-size:25px}h2{font-size:20px}h3{font-size:15px}
+p,summary,code{color:#627288;font-size:13px;margin:6px 0 20px;overflow-wrap:anywhere}
+#path,code,pre,#source{font:13px/1.7 Consolas,monospace}
+button,input,select,textarea{font:inherit;color:inherit;border-radius:7px}
+button,summary{cursor:pointer}
+button{background:none;border:0;padding:7px 11px;white-space:nowrap}
+button:hover{background:#eef3f6}
+button.primary{background:var(--mint);color:white;padding:9px 18px;font-weight:600}
+button.primary:hover{background:#056252}
+button:disabled{opacity:.53;cursor:default}
+.card,dialog{background:white;border:1px solid var(--line);border-radius:13px;box-shadow:0 3px 10px #283c5405}
+.tabs{border-bottom:1px solid var(--line);padding:0 16px;color:#647488}
+.tabs .active{color:var(--mint);font-weight:bold;border-bottom:2px solid;border-radius:0;padding:15px}
+#fields{padding:24px}
+label{display:block;font-weight:600;font-size:13px;margin-bottom:17px}
+label:last-child{margin-bottom:0}
+label small{font-weight:400;color:#69788a;margin-left:9px;font-size:12px}
+input,select,textarea{display:block;width:100%;margin-top:6px;background:#fcfdff;border:1px solid #d7dfe8;padding:9px 11px;font-weight:400;font-size:14px;outline-color:#0a977f}
+textarea{resize:vertical;line-height:1.8}
+#source{margin:0;min-height:480px;padding:22px;background:#182638;color:#d7f6eb}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#endpoint{display:block;color:var(--mint);margin:-9px 0 16px}
+.actions{margin:18px 0 12px}
+#copy,#fresh{border:1px solid var(--line);font-size:13px}
+#notice{color:var(--mint);margin-top:14px}
+#notice.error,.error{color:#b13c32}
+details{border-bottom:1px solid var(--line);margin-bottom:16px}
+summary{margin:10px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f9;padding:12px;border-radius:6px;max-height:360px;overflow:auto}
+#logs:empty:after{content:"发送请求后，响应会显示在这里。";color:#78889b;font-size:13px}
+dialog{width:min(400px,95%);padding:25px;color:inherit}
+dialog::backdrop{background:#15213366}
+dialog label{margin-top:20px}
+@media(max-width:1050px){.columns{display:block}article{min-height:auto}body{grid-template-columns:200px 1fr}}
+@media(max-width:650px){body{display:block}aside{gap:4px;padding-bottom:12px}.logo{height:52px}.project,aside a{display:none}nav{max-height:170px;overflow:auto}header{height:54px}#fields{padding:16px}section,article{padding:18px}}

@@ -27,7 +27,10 @@ def history(pool, request):
 def previous_result(rows, operation, request):
     for _, saved_operation, payload, response, _ in rows:
         if payload["request_id"] == request.request_id:
-            if operation == saved_operation and request.model_dump() == payload:
+            incoming = request.model_dump()
+            if operation in {"lead", "lead_remove"} and "memory_event" not in payload and incoming.get("memory_event") is None:
+                incoming.pop("memory_event", None)
+            if operation == saved_operation and incoming == payload:
                 return response
             raise HTTPException(409, "request_id already used for a different request")
     return None
@@ -62,15 +65,18 @@ def conversation_context(rows, covered=0):
     recent_start = rows[-20][0] if covered and len(rows) >= 20 else 0
     for revision, operation, payload, response, revealed in rows:
         minute = payload["game_minute"]
-        if operation == "idle" and revision > covered:
+        event = payload.get("event") if operation == "idle" else payload.get("memory_event")
+        if event is not None and revision > covered:
             idle.setdefault(payload["key"], []).append({
-                "game_minute": minute, "event": payload["event"],
+                "game_minute": minute, "event": event,
             })
-        elif operation == "lead":
+        if operation == "lead":
             leads[payload["key"]] = {
                 field: payload[field] for field in ("event", "clue", "willingness", "disclose_when")
             }
             leads[payload["key"]]["revealed"] = False
+        elif operation == "lead_remove":
+            leads.pop(payload["key"], None)
         if operation == "slot":
             slots[payload["boundary"]] = minute
         if payload.get("player_returned"):

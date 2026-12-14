@@ -13,12 +13,13 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 import npc_evolution_store as evolution
+from npc_concurrency import RequestGate
 from npc_evolution import router as evolution_router
 import npc_behavior_store
 from npc_behavior import router as behavior_router
 import npc_chat_store as store
 from npc_chat_models import (
-    EventReceipt, IdleRequest, LeadRequest, MessageRequest, ModelReply,
+    EventReceipt, IdleRequest, LeadRemovalRequest, LeadRequest, MessageRequest, ModelReply,
     SlotRequest, SpeechRequest, SpeechResult, WrapupRequest,
 )
 
@@ -33,6 +34,8 @@ def read_config(path):
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.gate = RequestGate(int(os.getenv("NPC_CONCURRENCY", "8")),
+                                 int(os.getenv("NPC_MAX_PENDING", "64")))
     config = ROOT / "config" / ACTIVE_GAME
     app.state.world = read_config(config / "world.json")["description"]
     for group in ("scenes", "characters"):
@@ -123,6 +126,11 @@ async def handle(operation, request):
     state = app.state
     if request.scene_id not in state.scenes or request.character_id not in state.characters:
         raise HTTPException(404, "Unknown scene or character")
+    async with state.gate.hold(request):
+        return await handle_chat(state, operation, request)
+
+
+async def handle_chat(state, operation, request):
     rows = await run_in_threadpool(store.history, state.pool, request)
     cached = store.previous_result(rows, operation, request)
     if cached is not None:
@@ -132,7 +140,9 @@ async def handle(operation, request):
     context = store.conversation_context(rows)
     if operation == "lead" and request.key in context["leads"]:
         raise HTTPException(409, "Lead key already exists")
-    if operation in {"idle", "lead", "slot"}:
+    if operation == "lead_remove" and request.key not in context["leads"]:
+        raise HTTPException(404, "Active lead not found")
+    if operation in {"idle", "lead", "lead_remove", "slot"}:
         response, revealed = {"recorded": True}, []
     else:
         context = await run_in_threadpool(evolution.context, state.pool, request, rows)
@@ -154,6 +164,11 @@ async def record_idle_event(request: IdleRequest):
 @router.post("/lead", response_model=EventReceipt)
 async def register_dialogue_lead(request: LeadRequest):
     return await handle("lead", request)
+
+
+@router.post("/lead/remove", response_model=EventReceipt)
+async def remove_dialogue_lead(request: LeadRemovalRequest):
+    return await handle("lead_remove", request)
 
 
 @router.post("/slot", response_model=EventReceipt)

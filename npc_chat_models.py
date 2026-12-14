@@ -32,6 +32,14 @@ class LeadRequest(IdleRequest):
     clue: str = Field(min_length=1, max_length=4000)
     willingness: Literal[0, 1, 2]
     disclose_when: str = Field(min_length=1, max_length=2000)
+    memory_event: Optional[str] = Field(None, min_length=1, max_length=4000,
+                                        description="可选的持有记录，例如：你持有了一瓶酒。具体经过请使用事件接口。")
+
+
+class LeadRemovalRequest(ChatRequest):
+    key: str = Field(min_length=1, max_length=64, coerce_numbers_to_str=True)
+    memory_event: Optional[str] = Field(None, min_length=1, max_length=4000,
+                                        description="可选的持有记录，例如：你不再持有这瓶酒。具体经过请使用事件接口。")
 
 
 class SlotRequest(ChatRequest):

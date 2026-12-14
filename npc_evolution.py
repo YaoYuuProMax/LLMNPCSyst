@@ -84,7 +84,7 @@ async def compress(state, request, previous):
         # Lead registration includes undisclosed plot material. Its exact state is supplied separately.
         events = [{"operation": op, "game_minute": payload["game_minute"],
                    "message": payload.get("message"), "reply": response.get("reply"),
-                   "event": payload.get("event") if op == "idle" else None,
+                   "event": payload.get("event") if op == "idle" else payload.get("memory_event"),
                    "boundary": payload.get("boundary")}
                   for _, op, payload, response, _ in batch]
         result = await ask(state, "将这些记录压成一条简短记忆。保留人物、已发生的事实、约定和未解决事项。"
@@ -136,6 +136,11 @@ async def run(operation, worker, request, http):
     state = http.app.state
     if request.character_id not in state.characters:
         raise HTTPException(404, "Unknown character")
+    async with state.gate.hold(request):
+        return await apply_evolution(state, operation, worker, request)
+
+
+async def apply_evolution(state, operation, worker, request):
     previous = await run_in_threadpool(store.records, state.pool, operation, request)
     cached = store.replay(previous, request)
     if cached is not None:

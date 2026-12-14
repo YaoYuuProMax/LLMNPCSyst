@@ -50,7 +50,7 @@ class NpcApiTestCase(unittest.TestCase):
         self.addCleanup(self.pool.db.close)
         self.create = AsyncMock()
         state = SimpleNamespace(
-            pool=self.pool, world="渡口", scenes={"tavern": {}}, characters={"innkeeper": {}},
+            gate=main.RequestGate(), pool=self.pool, world="渡口", scenes={"tavern": {}}, characters={"innkeeper": {}},
             client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=self.create))),
         )
         patcher = patch.object(main.app, "state", state)
@@ -78,6 +78,27 @@ class NpcApiTestCase(unittest.TestCase):
 
 
 class ChatFlowTest(NpcApiTestCase):
+    def test_lead_removal_keeps_only_explicit_memory(self):
+        lead = dict(key="wine", event="酒的来历", clue="私有估值", willingness=0,
+                    disclose_when="问年份", memory_event="你持有了一瓶酒。")
+        self.post("lead", **lead)
+        self.model("这瓶酒陈了十二年。", keys=["wine"])
+        self.post("message", message="这酒几年了？")
+        removal = dict(key="wine", memory_event="你不再持有这瓶酒。", request_id="remove", game_minute=3)
+        self.post("lead/remove", **removal)
+        self.post("lead/remove", **removal)
+        self.post("lead/remove", 404, key="wine")
+        self.model("这次没带酒。")
+        self.post("message", message="这次带酒了吗？")
+        prompt = self.prompt()
+        self.assertNotIn("wine", prompt["leads"])
+        self.assertEqual([entry["event"] for entry in prompt["idle"]["wine"]],
+                         ["你持有了一瓶酒。", "你不再持有这瓶酒。"])
+        self.assertNotIn("私有估值", json.dumps(prompt, ensure_ascii=False))
+        self.post("lead", **{**lead, "clue": "新的线索", "memory_event": None})
+        self.post("message", message="有新酒吗？")
+        self.assertFalse(self.prompt()["leads"]["wine"]["revealed"])
+
     def test_return_and_disclosure(self):
         self.post("idle", key="1", event="养鱼")
         self.post("lead", key="news", event="读报", clue="渡船提前", willingness=1,
