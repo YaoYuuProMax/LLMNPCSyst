@@ -2,23 +2,33 @@
 
 这个 demo 让游戏里的 NPC 和玩家聊天、从游戏提供的选项中做决定，并从已经发生的事情中积累记忆和经验。游戏端掌握存档、游戏时间和实际事件，后端负责组装角色上下文、调用 DeepSeek、校验结果并写入 MySQL。接入时，游戏只需要能发送 HTTP 请求和解析 JSON。
 
+## 示例游戏
+
+从项目根目录运行下表中的命令。两个 PyQt 客户端需要在当前 Python 环境安装 PyQt5，并连接使用 `game1` 配置的主后端。
+
+| 示例 | 游戏目录 | 客户端启动命令 |
+| --- | --- | --- |
+| 渡口最后一间房 | `examples/ferry_inn/` | `python -m examples.ferry_inn.ferry_inn` |
+| 双人议价客栈 | `examples/bargaining_inn/` | `python -m examples.bargaining_inn.bargaining_inn` |
+| 退潮来信 | `examples/tide_letters/` | `python -m examples.tide_letters.tide_letters` |
+
 ## 《退潮来信》单人聊天测试（game3）
 
 游戏只有雁汀退信局的一扇夜窗和拆信员沈砚秋。请在项目根目录打开两个终端。
 
-**终端一** 启动 NPC 后端（默认 8000）。tide_backend.py 在本进程选择 game3，复用 main.app 并添加本机调试接口。不要再额外启动 main:app。
+**终端一** 启动 NPC 后端（默认 8000）。`examples.tide_letters.tide_backend` 在本进程选择 game3，复用 main.app 并添加本机调试接口。不要再额外启动 main:app。
 
 ```powershell
 docker compose up -d mysql
-.\.venv\Scripts\python.exe tide_backend.py
+.\.venv\Scripts\python.exe -m examples.tide_letters.tide_backend
 ```
 
-只测检索时，终端一改为运行 `.\.venv\Scripts\python.exe tide_backend.py --offline`，无需数据库和密钥。
+只测检索时，终端一改为运行 `.\.venv\Scripts\python.exe -m examples.tide_letters.tide_backend --offline`，无需数据库和密钥。
 
 **终端二** 启动网页客户端（默认 8020），然后打开 [夜窗](http://127.0.0.1:8020/)。
 
 ```powershell
-.\.venv\Scripts\python.exe tide_letters.py
+.\.venv\Scripts\python.exe -m examples.tide_letters.tide_letters
 ```
 
 网页端不加载后端模块或密钥。浏览器直接通过 HTTP 调用后端的 `/npc/chat/message`。本示例额外使用 `/game` 和 `/lookup` 显示调试信息，普通游戏接入不需要这两个接口。若 8000 被占用，可分别给后端加 `--port 8030`、客户端加 `--backend-port 8030`。若更改网页端口，需同步指定后端的 `--frontend-port` 和客户端的 `--port`。
@@ -35,7 +45,7 @@ docker compose up -d mysql
 | 角色根本不知道 | 测潮署的铅字母版跟沉港有什么关系？ | 密档不应出现在检索结果中，不能确认猜测 |
 | 检索边界 | 先问“靳梨送过你什么钟？”，再问“它现在还走吗？” | 第二句单独检索可能落空，观察模型能否借助聊天记录作答 |
 
-原稿在 config/game3/world.txt 和 story.txt，各是一次输入的整篇 UTF-8 文本。修改后运行 `.\.venv\Scripts\python.exe tide_backend.py --build`，再重启后端。该命令会覆盖 world.json 和 characters/shen_yanqiu.json。导入器按自然段及句末切分，参照 tags.json 的词表匹配标签。仅该示例默认发布普通世界段落和本人经历。段首【局内】仅沈砚秋知道，【密封】仅档案权限可见（无对应出场人物），【草稿】不发布。其他游戏的草稿审核规则保持原样。
+原稿在 `examples/tide_letters/` 下的 `world.txt` 和 `story.txt`，各是一次输入的整篇 UTF-8 文本。修改后运行 `.\.venv\Scripts\python.exe -m examples.tide_letters.tide_backend --build`，再重启后端。该命令会覆盖 `config/game3/` 下的 `world.json` 和 `characters/shen_yanqiu.json`。导入器按自然段及句末切分，参照 tags.json 的词表匹配标签。仅该示例默认发布普通世界段落和本人经历。段首【局内】仅沈砚秋知道，【密封】仅档案权限可见（无对应出场人物），【草稿】不发布。其他游戏的草稿审核规则保持原样。
 
 ## 开发者工作台
 
@@ -63,7 +73,8 @@ docker compose up -d mysql
 | --- | --- | --- |
 | `config/game1/` | 默认酒馆 demo，下文的命令使用此配置 | `tavern` / `innkeeper` |
 | `config/game2/` | 雪山气象站，用于测试切换 | `radio_room` / `operator` |
-| `config/template/` | 新游戏起点，复制整个目录为 `config/game3/`，修改 JSON 内容和文件名，再将全局变量改为 `"game3"` | 初始为 `example_scene` / `example_npc` |
+| `config/game3/` | 退潮来信 | `night_window` / `shen_yanqiu` |
+| `config/template/` | 新游戏起点，复制整个目录为 `config/my_game/`，修改 JSON 内容和文件名，再将全局变量改为 `"my_game"` | 初始为 `example_scene` / `example_npc` |
 
 切换配置后，各游戏仍共用同一个 MySQL 数据库。两个游戏如果使用相同的角色 ID，请让游戏端为存档 ID 添加游戏前缀（例如 `game2-save1`），以便分别保存记忆。
 
@@ -281,7 +292,7 @@ NPC_EMBEDDING_API_KEY=your-embedding-key
 
 ## 多客人议价 Demo
 
-启动后端后运行 `python bargaining_inn.py`（该 Python 环境需安装 PyQt5）。
+启动后端后运行 `python -m examples.bargaining_inn.bargaining_inn`（该 Python 环境需安装 PyQt5）。
 新增角色配置后需要重启后端，使用 `game1` 配置。
 
 客人有行商老周、书生沈青和镖师林岚三位，每轮随机选择，连续两轮不会重复。

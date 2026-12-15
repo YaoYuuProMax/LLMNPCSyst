@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import uvicorn
@@ -13,6 +14,7 @@ import main
 from npc_world import CharacterCard, World, split_drafts, world_context
 
 ROOT = main.ROOT / "config" / "game3"
+ASSETS = Path(__file__).resolve().parent
 NPC = "shen_yanqiu"
 SCENE = "night_window"
 ACCESS = {"【局内】": [NPC], "【密封】": ["archive_only"], "【草稿】": []}
@@ -45,7 +47,7 @@ def entries(source, story, tags):
 
 
 def build():
-    tags = main.read_config(ROOT / "tags.json")
+    tags = main.read_config(ASSETS / "tags.json")
     world = dict(description="盐历一百零七年，群岛以船和书信相连。纸蘸真海水后，退潮时能复现上一次墨迹，仅一次。此地是首府雁汀。",
                  character_tags={NPC: ["白螺岛", "退信局", "沉港"]}, scene_tags={SCENE: ["夜窗", "干沙盆"]})
     card = dict(name="沈砚秋", persona="三十四岁，白螺岛出身，雁汀退信局夜班拆信员。个人回忆里的我就是你。",
@@ -55,7 +57,7 @@ def build():
         ("world", world, ROOT / "world.json", World),
         ("story", card, ROOT / "characters" / f"{NPC}.json", CharacterCard),
     ]:
-        source = (ROOT / f"{key}.txt").read_text(encoding="utf-8-sig")
+        source = (ASSETS / f"{key}.txt").read_text(encoding="utf-8-sig")
         items = list(entries(source, key == "story", tags))
         data["story" if key == "story" else "knowledge"] = items
         model.model_validate(data)

@@ -3,7 +3,7 @@ import unittest
 from fastapi.testclient import TestClient
 
 import main
-import tide_backend as tide
+from examples.tide_letters import tide_backend as tide
 from test_npc_chat import NpcApiTestCase
 
 
@@ -18,12 +18,12 @@ class ManuscriptTest(unittest.TestCase):
             list(tide.entries("【保密】不能意外公开", False, {}))
 
     def test_full_import(self):
-        tags = main.read_config(tide.ROOT / "tags.json")
+        tags = main.read_config(tide.ASSETS / "tags.json")
         for key, path, field in [
             ("story", f"characters/{tide.NPC}.json", "story"),
             ("world", "world.json", "knowledge"),
         ]:
-            source = (tide.ROOT / f"{key}.txt").read_text(encoding="utf-8-sig")
+            source = (tide.ASSETS / f"{key}.txt").read_text(encoding="utf-8-sig")
             compiled = main.read_config(tide.ROOT / path)[field]
             self.assertEqual(list(tide.entries(source, key == "story", tags)), compiled)
             self.assertGreater(len(source), 5000 if key == "story" else 25000)

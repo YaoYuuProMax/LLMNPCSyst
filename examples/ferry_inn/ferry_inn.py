@@ -1,4 +1,4 @@
-"""渡口最后一间房。运行 python ferry_inn.py，可用 --url 指定后端。"""
+"""渡口最后一间房。运行 python -m examples.ferry_inn.ferry_inn，可用 --url 指定后端。"""
 import argparse
 import json
 import sys

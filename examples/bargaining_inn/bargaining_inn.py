@@ -1,4 +1,4 @@
-"""双人议价示范。python bargaining_inn.py [--url URL] [--seed 123]"""
+"""双人议价示范。python -m examples.bargaining_inn.bargaining_inn [--url URL] [--seed 123]"""
 import argparse
 import json
 import random

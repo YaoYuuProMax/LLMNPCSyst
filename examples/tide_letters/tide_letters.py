@@ -1,9 +1,9 @@
-"""《退潮来信》网页客户端。请在另一个终端单独运行 tide_backend.py。"""
+"""《退潮来信》网页客户端。请在另一个终端单独运行 python -m examples.tide_letters.tide_backend。"""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PAGE = Path(__file__).resolve().parent / "config" / "game3" / "index.html"
+PAGE = Path(__file__).with_name("index.html")
 
 
 class PageHandler(BaseHTTPRequestHandler):

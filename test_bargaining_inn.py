@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt5.QtWidgets import QApplication
-from bargaining_inn import BargainingInn, GUESTS
+from examples.bargaining_inn.bargaining_inn import BargainingInn, GUESTS
 
 
 class BargainingTests(unittest.TestCase):

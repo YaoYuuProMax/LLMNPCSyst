@@ -133,6 +133,6 @@ request('/game').then(data=>{
   }
   lock(false)
   fresh()
-}).catch(error=>statusLine.textContent='无法连接退潮来信后端，请先启动 tide_backend.py 再刷新页面。'+error.message)
+}).catch(error=>statusLine.textContent='无法连接退潮来信后端，请先运行 python -m examples.tide_letters.tide_backend 再刷新页面。'+error.message)
 </script>
 </html>
