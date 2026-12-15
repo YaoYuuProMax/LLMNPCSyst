@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 
 import main
-from npc_world import World, split_drafts
+from npc_world import CharacterCard, World, split_drafts
 from test_npc_chat import NpcApiTestCase
 
 
@@ -14,10 +14,12 @@ class WorldFlowTest(NpcApiTestCase):
         config = main.ROOT / "config" / "game1"
         state = main.app.state
         state.world = World.model_validate(main.read_config(config / "world.json"))
+        state.stories = {}
         state.scenes = {"bargaining": main.read_config(config / "scenes" / "bargaining.json")}
         question = "旧渡口的铜铃在哪里？"
         for npc in ("bargain_host", "bargain_guest"):
-            state.characters[npc] = main.read_config(config / "characters" / f"{npc}.json")
+            card = main.read_config(config / "characters" / f"{npc}.json")
+            CharacterCard.model_validate(card).install(state, npc)
             ids = dict(character_id=npc, scene_id="bargaining")
             self.model("我想想。")
             self.post("message", **ids, message=question)
@@ -32,6 +34,9 @@ class WorldFlowTest(NpcApiTestCase):
                 self.assertIn("石桩", "".join(prompt["world_knowledge"]))
                 self.assertEqual("茶叶罐" in json.dumps(prompt, ensure_ascii=False), npc == "bargain_host")
                 self.assertNotIn("known_by", str(prompt))
+                self.assertNotIn("story", prompt["character"])
+                self.assertNotIn("布鞋", str(prompt))
+                self.assertEqual("父亲" in str(prompt.get("character_story")), npc == "bargain_host")
 
 
 class WorldTest(unittest.TestCase):

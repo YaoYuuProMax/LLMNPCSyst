@@ -41,6 +41,21 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.client.put("/studio/config", json=item).status_code, 409)
         self.assertEqual(studio.main.read_config(self.root / "world.json"), item["data"])
 
+    def test_story_update(self):
+        client = self.connect(False)
+        item = dict(group="characters", key="host", version=None,
+                    data=dict(name="老板娘", persona="背景", personality="性格",
+                              story=[dict(id="bell", text="摇铃")]))
+        with patch.object(studio.main.app, "state", SimpleNamespace(characters={}, stories={})) as state:
+            item["version"] = client.put("/studio/config", json=item).json()["version"]
+            self.assertNotIn("story", state.characters["host"])
+            item["data"]["story"] *= 2
+            self.assertEqual(client.put("/studio/config", json=item).status_code, 422)
+            self.assertEqual(len(state.stories["host"]), 1)
+            del item["data"]["story"]
+            self.assertEqual(client.put("/studio/config", json=item).status_code, 200)
+            self.assertEqual(state.stories["host"], [])
+
     def test_create(self):
         item = dict(group="characters", key="../file", data={}, version=None)
         self.assertEqual(self.client.put("/studio/config", json=item).status_code, 422)
@@ -48,7 +63,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.client.put("/studio/config", json=item).status_code, 422)
         item["data"] = dict(name="角色", persona="背景", personality="性格")
         client = self.connect(False)
-        with patch.object(studio.main.app, "state", SimpleNamespace(characters={})) as state:
+        with patch.object(studio.main.app, "state", SimpleNamespace(characters={}, stories={})) as state:
             self.assertEqual(client.put("/studio/config", json=item).status_code, 200)
             self.assertEqual(state.characters["new"], item["data"])
             self.assertEqual(client.put("/studio/config", json=item).status_code, 409)

@@ -27,7 +27,7 @@ def split_drafts(source):
     return drafts
 
 
-class Knowledge(BaseModel):
+class Entry(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     id: Label
@@ -36,15 +36,42 @@ class Knowledge(BaseModel):
     people: list[Label] = Field(default_factory=list)
     events: list[Label] = Field(default_factory=list)
     eras: list[Label] = Field(default_factory=list)
+    decay: float = Field(default=0.35, ge=0, le=1)
+
+
+class StoryEntry(Entry):
+    visibility: Literal["self", "draft"] = "self"
+
+
+class Knowledge(Entry):
     visibility: Literal["public", "restricted", "draft"] = "draft"
     known_by: list[Label] = Field(default_factory=list)
-    decay: float = Field(default=0.35, ge=0, le=1)
 
     @model_validator(mode="after")
     def check_access(self):
         if (self.visibility == "restricted") != bool(self.known_by):
             raise ValueError("仅 restricted 条目需要且必须提供非空 known_by")
         return self
+
+
+def check_ids(entries):
+    if len({item.id for item in entries}) != len(entries):
+        raise ValueError("同一份配置中的条目 ID 不能重复")
+
+
+class CharacterCard(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    story: list[StoryEntry] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_ids(self):
+        check_ids(self.story)
+        return self
+
+    def install(self, state, character_id):
+        # Only the base card can be passed directly to pause and evolution prompts.
+        state.characters[character_id] = self.model_dump(exclude={"story"})
+        state.stories[character_id] = self.story
 
 
 class World(BaseModel):
@@ -55,17 +82,16 @@ class World(BaseModel):
 
     @model_validator(mode="after")
     def unique_ids(self):
-        if len({item.id for item in self.knowledge}) != len(self.knowledge):
-            raise ValueError("世界知识 ID 重复")
+        check_ids(self.knowledge)
         return self
 
-    def retrieve(self, character_id, scene_id, query):
+    def retrieve(self, character_id, scene_id, query, *, story=None):
         character_tags = self.character_tags.get(character_id, set())
         scene_tags = self.scene_tags.get(scene_id, set())
         query = normalized(query)
         keywords = terms(query)
         ranked = []
-        for item in self.knowledge:
+        for item in self.knowledge if story is None else story:
             if item.visibility == "draft":
                 continue
             if item.visibility == "restricted" and character_id not in item.known_by:
@@ -74,6 +100,12 @@ class World(BaseModel):
             topic = lexical_score(query, keywords, {"text": item.text, "entities": labels})
             if topic < 0.1:
                 continue
+            # A shared name gives many passages the same lexical floor. Reward
+            # the rest of the question before applying the familiarity penalty.
+            matched = [tag for tag in labels if len(tag) >= 2 and normalized(tag) in query]
+            if matched and keywords:
+                detail = keywords - terms(" ".join(matched))
+                topic += 0.4 * len(detail & terms(item.text)) / len(keywords)
             personal = character_id in item.people or not character_tags.isdisjoint(labels)
             local = not scene_tags.isdisjoint(labels)
             familiarity = 1 if personal else 0.5 if local else 0
@@ -93,6 +125,11 @@ def world_context(state, request, query):
     selected = world.retrieve(request.character_id, request.scene_id, query)
     if selected:
         facts["world_knowledge"] = selected
+    story = state.stories.get(request.character_id)
+    if story:
+        memories = world.retrieve(request.character_id, request.scene_id, query, story=story)
+        if memories:
+            facts["character_story"] = memories
     return facts
 
 

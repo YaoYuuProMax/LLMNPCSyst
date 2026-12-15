@@ -121,12 +121,16 @@ def create_app(offline=False):
         try:
             if edit.group == "world":
                 world = main.World.model_validate(edit.data)
+            elif edit.group == "characters":
+                card = main.CharacterCard.model_validate(edit.data)
         except ValidationError as exc:
             raise HTTPException(422, str(exc)) from exc
         revision = save(edit)
         if not offline:
             if edit.group == "world":
                 main.app.state.world = world
+            elif edit.group == "characters":
+                card.install(main.app.state, edit.key)
             else:
                 getattr(main.app.state, edit.group)[edit.key] = edit.data
         return {"version": revision}

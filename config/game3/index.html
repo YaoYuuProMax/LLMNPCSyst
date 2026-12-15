@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>退潮来信 · 雁汀夜窗</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#102e31;color:#203d3b;font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif}
+main{margin:auto;max-width:900px;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#f6f2e7}
+header{position:relative;background:linear-gradient(115deg,#143638,#275655);color:#faf0d7;padding:24px 5%;overflow:hidden;flex:none}
+h1{font:normal 34px/1.5 Georgia,SimSun,serif;letter-spacing:.19em;margin:4px 0}
+small,label,summary,#status{font-size:13px;letter-spacing:.05em}header small{color:#dfc599}
+svg{position:absolute;right:0;bottom:0;height:100%;max-width:48%;pointer-events:none}
+nav,footer{padding:10px 5%;display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid #ded9c9}
+button,textarea{font:inherit;color:inherit}button{cursor:pointer;border:none;background:none;padding:5px 9px;font-size:14px}
+button:hover{background:#e4decb}button:disabled{opacity:.5;cursor:wait}
+#log{flex:1;min-height:0;overflow:auto;padding:10px 5% 20px;scrollbar-color:#c7c4b3 transparent}
+article{max-width:85%;margin:15px 0;width:fit-content;overflow-wrap:anywhere}
+article div{white-space:pre-wrap;padding:12px 17px;background:#fffdf6;border:1px solid #e6dfcf;border-radius:2px 16px 16px}
+article small{color:#6a746b}.me{margin-left:auto;text-align:right}.me div{text-align:left;color:#fffdf6;background:#245453;border-radius:16px 2px 16px 16px}
+details{font-size:14px;color:#52665d;border-left:2px solid #b7b89d;padding-left:14px;margin:8px 0}
+summary{cursor:pointer}p{margin:6px 0 14px}form{border-top:1px solid #ded9c9;padding:14px 5%;background:#eee9da}
+#ideas{display:flex;overflow:auto;gap:6px;padding-bottom:8px}#ideas button{white-space:nowrap;border:1px solid #cbc7b4;border-radius:24px;font-size:13px;padding:4px 12px}
+footer{padding:0;border:0}textarea{width:100%;resize:none;background:#fffdf6;border:1px solid #ccc8b9;border-radius:8px;padding:10px 14px;line-height:1.5}
+#send{background:#99452e;color:white;padding:11px 22px;border-radius:7px;white-space:nowrap}
+#status{color:#79422d;min-height:22px;margin-top:4px}
+@media(max-width:540px){header{padding:12px 5%}h1{font-size:25px}nav{padding:4px 5%}form{padding:9px 4%}article{max-width:95%}#send{padding:10px}svg{max-width:36%}nav small{font-size:12px}}
+</style>
+<main>
+<header>
+<small>盐历一百零七年　/　秋夜</small>
+<h1>退潮来信</h1>
+<small id="mode">雁汀退信局　·　夜窗</small>
+<svg viewBox="0 0 340 150" aria-hidden="true">
+<circle cx="228" cy="66" r="46" fill="#e1bf85"/>
+<path fill="#204443" d="M0 135L70 116L110 120L159 94L192 96L210 79L238 94L274 76L340 100V150H0"/>
+<path fill="#102f31" d="M104 130L175 112L204 111L213 48H237L246 111L340 122V150H75M207 40L225 27L243 40Z"/>
+<path fill="#f8dc9d" d="M215 41H235V48H215ZM222 65H227V75H222ZM222 90H227V100H222Z"/>
+<path fill="#f8dc9d" opacity=".22" d="M215 41L5 6V84L215 48Z"/>
+<path fill="none" stroke="#92aba0" d="M30 137H124m10 0h59m27 0h99m-212 7h136m7 0h33M115 45q7 -3 11 4q3 -7 11 -6m12 -14q6 -2 10 4q2 -6 9 -5"/>
+</svg>
+</header>
+<nav><span>沈砚秋　<small>夜班拆信员</small></span><button id="reset" disabled>新访客 ↻</button></nav>
+<section id="log" aria-live="polite"></section>
+<form>
+<div id="ideas"></div>
+<footer><textarea maxlength="4000" rows="2" required aria-label="消息" placeholder="隔着半扇窗，说点什么……"></textarea><button id="send" disabled>发送</button></footer>
+<div id="status" role="status"></div>
+</form>
+</main>
+<script>
+const $=s=>document.querySelector(s), log=$('#log'), input=$('textarea'), statusLine=$('#status')
+let info, player, minute, pending, busy=false
+function add(parent,tag,text){
+  const node=document.createElement(tag)
+  node.textContent=text
+  parent.append(node)
+  return node
+}
+function say(name,text,me=false){
+  const row=add(log,'article','')
+  if(me)row.className='me'
+  add(row,'small',name)
+  add(row,'div',text)
+  log.scrollTop=log.scrollHeight
+}
+function showHits(hits){
+  const d=add(log,'details','')
+  add(d,'summary','本句检索　世界 '+hits.world_knowledge.length+'　·　身世 '+hits.character_story.length)
+  for(const [key,name] of [['world_knowledge','世界'],['character_story','身世']]){
+    hits[key].forEach(t=>add(d,'p',name+' ｜ '+t))
+  }
+  d.open=info.offline
+  log.scrollTop=log.scrollHeight
+}
+function fresh(){
+  player='tide_'+crypto.randomUUID()
+  minute=0
+  pending=null
+  log.replaceChildren()
+  input.value=''
+  statusLine.textContent='已载入世界 '+info.world+' 条、身世 '+info.story+' 条。刷新页面将换一位新访客。'
+  say('夜窗','雨水顺着绿灯罩滴下来。沈砚秋把桌上的信翻了个面，往里挪了挪干沙盆，给你腾出一小块搁手的地方。')
+  input.focus()
+}
+function lock(value){
+  busy=value
+  for(const el of document.querySelectorAll('button,textarea'))el.disabled=value
+}
+async function request(path,data){
+  const response=await fetch('http://127.0.0.1:__BACKEND_PORT__'+path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+  if(!response.ok)throw Error(response.status+' '+(await response.text()).slice(0,180))
+  return response.json()
+}
+$('form').onsubmit=async e=>{
+  e.preventDefault()
+  const message=input.value.trim()
+  if(!message||busy||!info)return
+  lock(true)
+  if(pending?.message!==message){
+    pending={message,request_id:crypto.randomUUID(),player_id:player,game_minute:++minute,character_id:info.character_id,scene_id:info.scene_id}
+    say('你',message,true)
+  }
+  statusLine.textContent='正在查找原稿…'
+  try{
+    const hits=await request('/lookup',{message})
+    if(!info.offline){
+      statusLine.textContent='沈砚秋正在想…'
+      const result=await request('/npc/chat/message',pending)
+      say('沈砚秋',result.reply)
+    }
+    showHits(hits)
+    pending=null
+    input.value=''
+    statusLine.textContent=info.offline?'离线模式只显示检索结果。':'展开本句检索可查看送入模型的设定。'
+  }catch(error){
+    statusLine.textContent='请求失败，原句重发可重试。'+error.message
+  }finally{lock(false);input.focus()}
+}
+input.onkeydown=e=>{
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('form').requestSubmit()}
+}
+$('#reset').onclick=fresh
+for(const q of ['什么是返墨？','你为什么讨厌桂花香？','白螺沉港的官报怎么写的？','靳梨送过你什么钟？','干沙盆有什么用？']){
+  const b=add($('#ideas'),'button',q)
+  b.type='button'
+  b.onclick=()=>{input.value=q;input.focus()}
+}
+request('/game').then(data=>{
+  info=data
+  if(info.offline){
+    $('#mode').textContent='离线检索 · 无模型回复'
+    $('#send').textContent='检索'
+  }
+  lock(false)
+  fresh()
+}).catch(error=>statusLine.textContent='无法连接退潮来信后端，请先启动 tide_backend.py 再刷新页面。'+error.message)
+</script>
+</html>

@@ -19,7 +19,7 @@ import npc_evolution_store as evolution
 import npc_memory_retrieval as memory_retrieval
 import npc_session_store as session_store
 import npc_sessions as sessions
-from npc_world import World, world_context
+from npc_world import CharacterCard, World, world_context
 from npc_concurrency import RequestGate
 from npc_evolution import router as evolution_router
 import npc_behavior_store
@@ -45,8 +45,11 @@ async def lifespan(app):
                                  int(os.getenv("NPC_MAX_PENDING", "64")))
     config = ROOT / "config" / ACTIVE_GAME
     app.state.world = World.model_validate(read_config(config / "world.json"))
-    for group in ("scenes", "characters"):
-        setattr(app.state, group, {p.stem: read_config(p) for p in (config / group).glob("*.json")})
+    app.state.scenes = {p.stem: read_config(p) for p in (config / "scenes").glob("*.json")}
+    app.state.characters = {}
+    app.state.stories = {}
+    for path in (config / "characters").glob("*.json"):
+        CharacterCard.model_validate(read_config(path)).install(app.state, path.stem)
     pool = PooledDB(pymysql, maxconnections=5, blocking=True, host="127.0.0.1",
                     port=int(os.getenv("MYSQL_PORT", "3307")), user="npc",
                     password=os.environ["MYSQL_PASSWORD"], database="llmnpc",
@@ -90,6 +93,7 @@ router = APIRouter(prefix="/npc/chat", tags=["NPC chat"])
 
 INSTRUCTIONS = """
 扮演指定 NPC，只在 reply 写玩家能听到的自然台词。使用人物、场景、已发生的事实和游戏时间。
+character_story 是你在游戏开始前的个人经历，仅在相关时自然提及，不要假设玩家在场或知情。
 idle 按 key 分组，同一 key 最后一条是最新进展，之前的是往事。可自然提及，禁止编造后续。
 last_slot_minutes 记录最近离开和返回。结合当前游戏分钟与对话历史判断两次见面相隔多久。
 lead 必须满足 disclose_when 才能透露。willingness=0 等玩家问及，1 可以暗示自己知情，

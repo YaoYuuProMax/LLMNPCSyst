@@ -72,7 +72,61 @@ function field(parent,title,rows,tip="",options=null){
   parent.append(label);
   return el;
 }
+function storyEditor(parent){
+  const add=document.createElement("button");
+  add.textContent="＋ 添加角色故事";
+  parent.append(add);
+  function render(entry,open=false){
+    const panel=document.createElement("details");
+    const title=document.createElement("summary");
+    panel.open=open;
+    panel.append(title);
+    const refreshTitle=()=>{title.textContent="角色故事 · "+(entry.text?.slice(0,24)||entry.id)};
+    refreshTitle();
+    const text=field(panel,"个人经历",4,"仅本人按话题回忆，最多 600 字");
+    text.value=entry.text??"";
+    text.oninput=()=>{entry.text=text.value;refreshTitle();changed()};
+    for(const [key,label] of Object.entries({regions:"地区",people:"人物",events:"事件",eras:"历史时期"})){
+      const tags=field(panel,label,1,"多个标签用逗号分隔");
+      tags.value=(entry[key]??[]).join("，");
+      tags.oninput=()=>{entry[key]=tags.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);changed()};
+    }
+    const visibility=field(panel,"状态",1,"",[["self","本人可回忆"],["draft","草稿"]]);
+    visibility.value=entry.visibility??"self";
+    visibility.onchange=()=>{entry.visibility=visibility.value;changed()};
+    const decay=field(panel,"衰减比例",1,"0 到 1，默认 0.35");
+    decay.type="number";
+    decay.step="any";
+    decay.value=entry.decay??0.35;
+    decay.oninput=()=>{
+      if(decay.value==="")delete entry.decay;
+      else entry.decay=decay.valueAsNumber;
+      changed();
+    };
+    const remove=document.createElement("button");
+    remove.textContent="移除这段故事";
+    remove.onclick=()=>{draft.story.splice(draft.story.indexOf(entry),1);panel.remove();changed()};
+    panel.append(remove);
+    add.before(panel);
+    if(open)text.focus();
+  }
+  for(const entry of draft.story??[])render(entry);
+  add.onclick=()=>{
+    const entry={id:crypto.randomUUID(),text:""};
+    draft.story??=[];
+    draft.story.push(entry);
+    render(entry,true);
+    changed();
+  };
+}
 function editor(json){
+  if(!json&&current.group==="characters"&&draft.story!==undefined){
+    if(!Array.isArray(draft.story)||draft.story.some(entry=>!entry||typeof entry.text!=="string"||
+      ["regions","people","events","eras"].some(key=>key in entry&&!Array.isArray(entry[key])))){
+      notice("请在 JSON 中检查角色故事的正文和标签格式。",true);
+      return;
+    }
+  }
   $("fields").hidden=json;
   $("source").hidden=!json;
   $("formTab").classList.toggle("active",!json);
@@ -86,6 +140,7 @@ function editor(json){
     input.value=draft[key]??"";
     input.oninput=()=>{draft[key]=input.value;changed()};
   }
+  if(current.group==="characters")storyEditor($("fields"));
 }
 function parseSource(){
   if($("source").hidden) return true;
