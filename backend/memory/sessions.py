@@ -6,12 +6,12 @@ from fastapi import HTTPException
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
-import npc_chat_store as chat
-import npc_evolution_store as evolution
-import npc_memory_retrieval as retrieval
-import npc_session_store as store
-from npc_behavior import Payload
-from npc_evolution import ask
+from backend.chat import store as chat
+from backend.evolution import store as evolution
+from backend.memory import retrieval as retrieval
+from backend.memory import store as store
+from backend.behavior.routes import Payload
+from backend.evolution.routes import ask
 
 
 CURRENT_TURNS = 20

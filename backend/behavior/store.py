@@ -1,13 +1,14 @@
 import json
 import pymysql
-from pathlib import Path
 
 from fastapi import HTTPException
 from pymysql.err import IntegrityError
 
+from backend.paths import SCHEMA_DIR
+
 
 def initialize(pool):
-    schema = Path(__file__).parent / "db" / "003_npc_behavior.sql"
+    schema = SCHEMA_DIR / "003_npc_behavior.sql"
     with pool.connection() as conn, conn.cursor() as cursor:
         cursor.execute(schema.read_text(encoding="utf-8-sig"))
         cursor.execute("SHOW COLUMNS FROM npc_behavior LIKE 'recorded_at'")

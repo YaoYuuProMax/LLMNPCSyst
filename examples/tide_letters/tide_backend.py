@@ -10,8 +10,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-import main
-from npc_world import CharacterCard, World, split_drafts, world_context
+from backend import main
+from backend.world import CharacterCard, World, split_drafts, world_context
 
 ROOT = main.ROOT / "config" / "game3"
 ASSETS = Path(__file__).resolve().parent

@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 from pydantic import ValidationError
 
-import main
-from npc_world import CharacterCard, World, split_drafts
-from test_npc_chat import NpcApiTestCase
+from backend import main
+from backend.world import CharacterCard, World, split_drafts
+from tests.test_npc_chat import NpcApiTestCase
 
 
 class WorldFlowTest(NpcApiTestCase):

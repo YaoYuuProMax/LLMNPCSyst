@@ -1,21 +1,20 @@
 import json
-from pathlib import Path
 
 from fastapi import HTTPException
 from pymysql.err import IntegrityError
 
-import npc_chat_store as chat
-import npc_behavior_store as behavior
+from backend.behavior import store as behavior
+from backend.chat import store as chat
+from backend.paths import SCHEMA_DIR
 
 TABLES = {"compress": "npc_memory_summary", "personality": "npc_personality_change",
           "learn": "npc_experience"}
 
 
 def initialize(pool):
-    folder = Path(__file__).parent / "db"
     with pool.connection() as conn, conn.cursor() as cursor:
         for number, name in enumerate(TABLES.values(), 4):
-            cursor.execute((folder / f"{number:03}_{name}.sql").read_text(encoding="utf-8"))
+            cursor.execute((SCHEMA_DIR / f"{number:03}_{name}.sql").read_text(encoding="utf-8"))
 
 
 def records(pool, operation, request):

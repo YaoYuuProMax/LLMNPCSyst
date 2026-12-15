@@ -1,12 +1,12 @@
 import json
-from pathlib import Path
 
 from fastapi import HTTPException
 from pymysql.err import IntegrityError
 
-import npc_session_store as sessions
+from backend.memory import store as sessions
+from backend.paths import SCHEMA_DIR
 
-SCHEMA = Path(__file__).resolve().parent / "db" / "002_npc_chat.sql"
+SCHEMA = SCHEMA_DIR / "002_npc_chat.sql"
 
 
 def initialize(pool):

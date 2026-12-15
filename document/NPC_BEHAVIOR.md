@@ -40,4 +40,6 @@ POST /npc/behavior/feedback
 
 GET /npc/behavior/history?player_id=save-1&character_id=innkeeper
 
-每条记录包含原始 request、已选择的 behavior 和游戏返回的 feedback。等待游戏反馈时 feedback 为 null。反馈写回同一条记录。聊天生成和下一次行为选择都会读取该玩家与该角色的全部记录，包含其他场景的经历。列表按 request_id 排列。
+每条记录包含原始 request、已选择的 behavior 和游戏返回的 feedback。等待游戏反馈时 feedback 为 null。反馈写回同一条记录。行为历史跨场景保存，列表按 request_id 排列。后续对话和行为选择可参考近期记录。
+
+[返回 HTTP API 指南](API.md)

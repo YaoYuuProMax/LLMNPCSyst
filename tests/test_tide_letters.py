@@ -2,9 +2,9 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-import main
+from backend import main
 from examples.tide_letters import tide_backend as tide
-from test_npc_chat import NpcApiTestCase
+from tests.test_npc_chat import NpcApiTestCase
 
 
 class ManuscriptTest(unittest.TestCase):

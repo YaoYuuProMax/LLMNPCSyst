@@ -1,14 +1,13 @@
 # NPC 聊天本机测试
 
-目标是在 Windows 上走一次游戏端会用到的完整流程：Docker 运行 MySQL，宿主机运行 FastAPI，生成台词时使用项目配置的 DeepSeek。先做第 1～3 节即可覆盖六个接口。
+目标是在 Windows 上走一次游戏端会用到的完整流程：Docker 运行 MySQL，宿主机运行 FastAPI，生成台词时使用项目配置的 DeepSeek。先做第 1～3 节可以验证基础对话和事件流程。测试使用 `game1` 配置。
 
 ## 1. 启动服务（PowerShell 窗口 A）
 
 打开 Docker Desktop，等引擎就绪。在项目目录运行：
 
 ```powershell
-cd D:\pyproject\AgentProject\LLMNPCSyst
-docker compose up -d --wait mysql
+docker compose up -d mysql
 docker compose ps
 ```
 
@@ -18,14 +17,13 @@ docker compose ps
 .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-如果提示缺包，先运行 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` 再启动。看到 `Application startup complete` 后保留这个窗口。浏览器打开 <http://127.0.0.1:8000/docs>，应看到 `NPC chat` 分组下的六个 POST 接口。启动时服务会创建新表 `npc_chat_history`，已有 MySQL 数据卷可以直接使用。
+如果提示缺包，先运行 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` 再启动。看到 `Application startup complete` 后保留这个窗口。浏览器打开 <http://127.0.0.1:8000/docs>，可以在 `NPC chat` 分组查看当前可用接口。启动时服务会创建新表 `npc_chat_history`，已有 MySQL 数据卷可以直接使用。
 
 ## 2. 准备请求（PowerShell 窗口 B）
 
 复制整个代码块执行一次。每次重新执行都会创建独立的测试玩家，可以从头重测。同一次流程请在同一窗口依次执行。函数显式以 UTF-8 发送中文。
 
 ```powershell
-cd D:\pyproject\AgentProject\LLMNPCSyst
 $chatPlayer = 'test-' + [guid]::NewGuid().ToString('N')
 function Send-Chat($operation, [int]$minute, [hashtable]$fields, [string]$id = ([guid]::NewGuid().ToString('N'))) {
     $payload = @{
@@ -36,9 +34,13 @@ function Send-Chat($operation, [int]$minute, [hashtable]$fields, [string]$id = (
         game_minute = $minute
     } + $fields
     $body = [Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress))
-    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/npc/chat/$operation" -ContentType 'application/json; charset=utf-8' -Body $body
+    $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "http://127.0.0.1:8000/npc/chat/$operation" -ContentType 'application/json; charset=utf-8' -Body $body
+    $json = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray())
+    $json | ConvertFrom-Json
 }
 ```
+
+如果终端表格把长台词截成 `...`，在调用末尾加 `| Format-List` 可看完整回复。
 
 ## 3. 跟旅店老板聊两次
 
@@ -64,13 +66,10 @@ Send-Chat message 4924 @{message='今天报纸上有什么新闻？'} 'ask-news'
 
 观察四件事：
 
-* 三个事件请求都返回 `recorded = True`。两次养鱼事件沿用 `fish`，但各有自己的 `request_id`。
-
-* `accost` 在没有玩家台词的情况下生成开场白。`willingness=0` 的渡船新闻应留到玩家询问时。
-
-* 问鱼时，老板应知道相隔约三天，并能把现在的空缸与先前养的鱼联系起来。
-
-* 问新闻时，台词应传达“今晚”“末班渡船”“提前一小时”。可用第 4 节的查询核对模型是否同时标记了 `ferry`。
+- 三个事件请求都返回 `recorded = True`。两次养鱼事件沿用 `fish`，但各有自己的 `request_id`。
+- `accost` 在没有玩家台词的情况下生成开场白。`willingness=0` 的渡船新闻应留到玩家询问时。
+- 问鱼时，老板应知道相隔约三天，并能把现在的空缸与先前养的鱼联系起来。
+- 问新闻时，台词应传达“今晚”“末班渡船”“提前一小时”。可用第 4 节的查询核对模型是否同时标记了 `ferry`。
 
 **让 NPC 决定要不要继续聊，再测游戏强制收尾。**
 
@@ -120,21 +119,21 @@ Send-Chat message 6000 @{player_returned=$true; message='你之前养在柜台�
 
 ## 5. 想多测一点时
 
-| 场景        | 做法                                                                           | 预期                                             |
-| --------- | ---------------------------------------------------------------------------- | ---------------------------------------------- |
-| 暗示和主动透露   | 重新执行第 2 节，用新玩家重复线索测试。分别设意愿为 1、2，条件改为“玩家聊到出行计划时”。玩家先说“我在安排今晚的行程”，再问“你知道什么消息？” | 1 可以先暗示，追问后明说。2 可以在聊到行程时主动说出船期。以实际台词和披露记录共同判断。 |
-| NPC 可选择沉默 | 调用 `Send-Chat wrapup 6010 @{mode='optional'}`                                | 若决定继续聊，可返回空台词和 False；若决定结束，则应返回告别台词和 True。     |
-| 重试参数冲突    | 复用 `ask-news` 和原分钟，换一句玩家消息                                                   | HTTP 409，同一个请求 ID 已经对应另一份内容。                   |
-| 字段校验      | 执行 `Send-Chat slot 6020 @{boundary='unknown'}`                               | HTTP 422，只有 left 和 returned 有效。                |
+| 场景 | 做法 | 预期 |
+|---|---|---|
+| 暗示和主动透露 | 重新执行第 2 节，用新玩家重复线索测试。分别设意愿为 1、2，条件改为“玩家聊到出行计划时”。玩家先说“我在安排今晚的行程”，再问“你知道什么消息？” | 1 可以先暗示，追问后明说。2 可以在聊到行程时主动说出船期。以实际台词和披露记录共同判断。 |
+| NPC 可选择沉默 | 调用 `Send-Chat wrapup 6010 @{mode='optional'}` | 若决定继续聊，可返回空台词和 False；若决定结束，则应返回告别台词和 True。 |
+| 重试参数冲突 | 复用 `ask-news` 和原分钟，换一句玩家消息 | HTTP 409，同一个请求 ID 已经对应另一份内容。 |
+| 字段校验 | 执行 `Send-Chat slot 6020 @{boundary='unknown'}` | HTTP 422，只有 left 和 returned 有效。 |
 
 ## 故障定位
 
-| 现象                              | 下一步                                                                                                                |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Docker 管道连接失败                   | 确认 Docker Desktop 引擎已启动，在本机 PowerShell 运行 `docker compose ps`。                                                     |
-| MySQL 一直未就绪，或 FastAPI 启动时报数据库错误 | 运行 `docker compose logs --tail 50 mysql`，检查端口映射及现有数据卷使用的数据库凭据。                                                     |
-| 页面只有旧的 `/chat`，或新路径返回 404       | 检查 8000 端口上的 uvicorn 是否从本项目目录启动。角色和场景分别填 `innkeeper`、`tavern`。                                                     |
-| idle 成功，但 message 返回 502        | 看响应中的 detail。`NPC chat provider failed` 对应上游 API 调用失败，窗口 A 有异常类型和状态码；`Invalid NPC chat response` 表示模型输出未通过结构或行为校验。 |
-| 从头重测时收到 409                     | 重新执行窗口 B 的初始化块生成新测试玩家，或按当前存档的时间继续。                                                                                 |
+| 现象 | 下一步 |
+|---|---|
+| Docker 管道连接失败 | 确认 Docker Desktop 引擎已启动，在本机 PowerShell 运行 `docker compose ps`。 |
+| MySQL 一直未就绪，或 FastAPI 启动时报数据库错误 | 运行 `docker compose logs --tail 50 mysql`，检查端口映射及现有数据卷使用的数据库凭据。 |
+| 页面只有旧的 `/chat`，或新路径返回 404 | 检查 8000 端口上的 uvicorn 是否从本项目目录启动。角色和场景分别填 `innkeeper`、`tavern`。 |
+| idle 成功，但 message 返回 502 | 看响应中的 detail。`NPC chat provider failed` 对应上游 API 调用失败，窗口 A 有异常类型和状态码；`Invalid NPC chat response` 表示模型输出未通过结构或行为校验。 |
+| 从头重测时收到 409 | 重新执行窗口 B 的初始化块生成新测试玩家，或按当前存档的时间继续。 |
 
-单独运行离线回归用 `.\.venv\Scripts\python.exe -m unittest -v test_npc_chat`。它使用模拟模型和内存数据库，真实依赖的验收以第 3 节为准。
+单独运行离线回归用 `.\.venv\Scripts\python.exe -m unittest -v tests.test_npc_chat`。它使用模拟模型和内存数据库，真实依赖的验收以第 3 节为准。

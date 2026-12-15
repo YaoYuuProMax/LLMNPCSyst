@@ -1,0 +1,65 @@
+# 游戏配置
+
+从 [config/template/](../config/template/) 复制一份配置到 `config/<游戏目录>/`，将 [backend/main.py](../backend/main.py) 的 `ACTIVE_GAME` 设为该目录名。每个后端进程加载一套游戏配置。直接修改文件后重启后端。使用 [NPC Studio](../studio/README.md) 保存时，在线工作台内的 NPC 服务会立即加载修改。
+
+配置使用 UTF-8 JSON。场景和角色的文件名去掉 `.json` 后分别是请求中的 `scene_id` 和 `character_id`。
+
+| 文件 | 基础字段 | 可选内容 |
+| --- | --- | --- |
+| `world.json` | `description` 写世界共享背景 | `knowledge`、`character_tags`、`scene_tags` |
+| `scenes/<场景 ID>.json` | `description` 写地点、环境和现场情况 | |
+| `characters/<角色 ID>.json` | `name`、`persona`、`personality` | 台词示例 `speech_example`、开局前经历 `story` |
+
+例如，角色文件 `characters/ferryman.json` 可以这样写：
+
+```json
+{
+  "name": "阿渡",
+  "persona": "在镇上摆渡十年，熟悉河道和码头的商贩。",
+  "personality": "谨慎，答应的事会记得。",
+  "speech_example": "坐稳了。水面看着平，底下的流可急着呢。"
+}
+```
+
+如果场景文件是 `scenes/dock.json`，与阿渡对话时使用 `scene_id="dock"` 和 `character_id="ferryman"`。
+
+## 世界知识与角色故事
+
+世界和场景的 `description` 对当前场景的 NPC 始终可见。把需要按话题查阅的历史、事件或地点设定放进世界的 `knowledge` 数组，每条填写唯一的 `id` 和最多 600 字的 `text`。可选 `regions`、`people`、`events`、`eras` 标签是字符串数组。
+
+| 世界知识的 `visibility` | 角色可知范围 |
+| --- | --- |
+| `draft`（默认） | 仅供编辑 |
+| `public` | 所有角色可以按话题查阅 |
+| `restricted` | 只有 `known_by` 列出的角色可以查阅 |
+
+例如，下面是世界文件中的一条知识。
+
+```json
+{
+  "id": "old-dock-bell",
+  "text": "洪水过后，阿渡把旧渡口的铜铃收在船棚的柜子里。",
+  "regions": ["旧渡口"],
+  "people": ["ferryman"],
+  "visibility": "restricted",
+  "known_by": ["ferryman"]
+}
+```
+
+角色卡的 `story` 接受相同的 `id`、`text` 和标签，默认 `visibility` 是 `self`。想暂时停用某段经历时可设为 `draft`。多人知情的经历可放进世界知识并填写 `known_by`。世界知识和故事都可通过 `decay` 调整相关度衰减，取值为 0 到 1。
+
+可知性用来配置角色能查阅什么。要让角色在满足剧情条件时才透露某件事，请使用[线索接口](API.md#线索和事件怎么写)。
+
+### 导入长篇原稿
+
+可以把 UTF-8 原文切成 JSON 草稿。输出路径须使用一个新文件名。
+
+```shell
+python -m backend.world lore.txt drafts.json
+```
+
+审阅后将条目并入 `knowledge` 或角色的 `story`，补充标签并设置可知范围。
+
+## 存档隔离
+
+初始设定在同一游戏内共享。运行中由 `player_id` 和 `character_id` 确定角色记忆的归属，跨场景延续。每个独立存档使用不同的 `player_id`。多个游戏共用数据库且可能复用角色 ID 时，给各游戏的 `player_id` 加上各自的游戏前缀。

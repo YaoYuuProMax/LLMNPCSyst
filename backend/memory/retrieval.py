@@ -10,7 +10,7 @@ from openai import APIError
 from pymysql import MySQLError
 from starlette.concurrency import run_in_threadpool
 
-import npc_session_store as store
+from backend.memory import store as store
 
 
 CANDIDATE_LIMIT = 6

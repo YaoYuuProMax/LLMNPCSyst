@@ -6,9 +6,9 @@ from unittest.mock import patch
 import httpx
 from fastapi import HTTPException
 
-import main
-from npc_concurrency import RequestGate
-from test_npc_chat import LocalPool
+from backend import main
+from backend.concurrency import RequestGate
+from tests.test_npc_chat import LocalPool
 
 
 class ConcurrencyTests(unittest.IsolatedAsyncioTestCase):

@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
-import main
-import npc_evolution_store as evolution
+from backend import main
+from backend.evolution import store as evolution
 
 
 class LocalPool:
@@ -343,7 +343,7 @@ class SessionFlowTest(NpcApiTestCase):
 
     def test_confirmed_wrapup_closes_once_and_replays_original_reply(self):
         self.model("改日见。", end=True)
-        with patch("main.sessions.schedule_summary"):
+        with patch.object(main.sessions, "schedule_summary"):
             payload = dict(session_id="night", request_id="bye", game_minute=3, mode="required")
             self.assertEqual(self.post("wrapup", **payload)["reply"], "改日见。")
             self.assertEqual(self.post("wrapup", **payload)["reply"], "改日见。")

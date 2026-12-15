@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 
-import test_npc_chat as chat_tests
+from tests import test_npc_chat as chat_tests
 
 
 class EvolutionTest(chat_tests.NpcApiTestCase):

@@ -1,10 +1,10 @@
 import json
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Optional
 
 from fastapi import HTTPException
 
+from backend.paths import SCHEMA_DIR
 
 SCHEMAS = ("007_npc_chat_session.sql", "008_npc_chat_turn.sql", "009_npc_memory_embedding.sql")
 
@@ -28,7 +28,7 @@ class Session:
 def initialize(pool):
     with pool.connection() as conn, conn.cursor() as cursor:
         for name in SCHEMAS:
-            cursor.execute((Path(__file__).parent / "db" / name).read_text(encoding="utf-8"))
+            cursor.execute((SCHEMA_DIR / name).read_text(encoding="utf-8"))
 
 
 def list_sessions(pool, request):

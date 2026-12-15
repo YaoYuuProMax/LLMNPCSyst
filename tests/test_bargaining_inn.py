@@ -1,4 +1,4 @@
-"""Offline UI flow tests: python -m unittest test_bargaining_inn -v."""
+"""Offline UI flow tests: python -m unittest tests.test_bargaining_inn -v."""
 import json
 import os
 import unittest
@@ -87,7 +87,7 @@ class BargainingTests(unittest.TestCase):
         self.assertTrue(w.finished)
 
     def test_guest_configs(self):
-        root = Path(__file__).resolve().parent / "config/game1/characters"
+        root = Path(__file__).resolve().parents[1] / "config" / "game1" / "characters"
         for character_id, name in GUESTS:
             config = json.loads((root / (character_id + ".json")).read_text(encoding="utf-8"))
             self.assertEqual(config["name"], name)

@@ -5,10 +5,10 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-import main
+from backend import main
 
 
-from test_npc_chat import LocalPool
+from tests.test_npc_chat import LocalPool
 
 
 class BehaviorFlowTest(unittest.TestCase):

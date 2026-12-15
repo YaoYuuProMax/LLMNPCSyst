@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from npc_memory_retrieval import lexical_score, normalized, terms
+from backend.memory.retrieval import lexical_score, normalized, terms
 
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]

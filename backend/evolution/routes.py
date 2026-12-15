@@ -6,10 +6,10 @@ from openai import APIError
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
-import npc_behavior_store as behavior
-import npc_chat_store as chat
-import npc_evolution_store as store
-from npc_behavior import Identifier, Interaction, Payload, Text
+from backend.behavior import store as behavior
+from backend.chat import store as chat
+from backend.evolution import store as store
+from backend.behavior.routes import Identifier, Interaction, Payload, Text
 
 router = APIRouter(prefix="/npc/evolution", tags=["NPC evolution"])
 ShortText = Annotated[str, Field(min_length=1, max_length=600)]

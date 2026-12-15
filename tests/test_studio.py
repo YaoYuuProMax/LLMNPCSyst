@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-import studio
+from studio import server as studio
 
 
 class StudioTest(unittest.TestCase):
