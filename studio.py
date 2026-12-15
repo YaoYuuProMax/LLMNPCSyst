@@ -13,7 +13,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 import main
 
@@ -118,10 +118,15 @@ def create_app(offline=False):
     async def update(edit: Edit, request: Request):
         if request.headers.get("x-npc-studio") != "1":
             raise HTTPException(403, "请从工作台保存")
+        try:
+            if edit.group == "world":
+                world = main.World.model_validate(edit.data)
+        except ValidationError as exc:
+            raise HTTPException(422, str(exc)) from exc
         revision = save(edit)
         if not offline:
             if edit.group == "world":
-                main.app.state.world = edit.data["description"]
+                main.app.state.world = world
             else:
                 getattr(main.app.state, edit.group)[edit.key] = edit.data
         return {"version": revision}

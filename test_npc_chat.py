@@ -1,11 +1,14 @@
+import asyncio
 import json
 import sqlite3
 import unittest
 from contextlib import closing, contextmanager
+from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 import main
 import npc_evolution_store as evolution
@@ -13,7 +16,8 @@ import npc_evolution_store as evolution
 
 class LocalPool:
     def __init__(self):
-        self.db = sqlite3.connect(":memory:", check_same_thread=False)
+        self.db = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
+        self.lock = RLock()
         for table in evolution.TABLES.values():
             self.db.execute(f"CREATE TABLE {table} (player_id, character_id, revision, request_id, "
                             "request_json, result_json, PRIMARY KEY(player_id,character_id,revision), "
@@ -24,16 +28,35 @@ class LocalPool:
             player_id, character_id, revision, request_id, operation, request_json,
             response_json, revealed_keys_json, PRIMARY KEY(player_id,character_id,revision),
             UNIQUE(player_id,character_id,request_id))""")
+        self.db.execute("""CREATE TABLE npc_chat_session (
+            player_id, character_id, session_id, scene_id, start_revision, start_minute,
+            end_revision, end_minute, summary_json, PRIMARY KEY(player_id,character_id,session_id))""")
+        self.db.execute("""CREATE TABLE npc_chat_turn (
+            player_id, character_id, session_id, revision, game_minute, player_text, npc_text,
+            PRIMARY KEY(player_id,character_id,session_id,revision))""")
+        self.db.execute("""CREATE TABLE npc_memory_embedding (
+            player_id, character_id, embedding_key, vector_json,
+            PRIMARY KEY(player_id,character_id,embedding_key))""")
 
     @contextmanager
     def connection(self):
-        with self.db:
+        with self.lock, self.db:
             yield self
+
+    def begin(self):
+        self.db.execute("BEGIN")
+
+    def commit(self):
+        self.db.commit()
+
+    def rollback(self):
+        self.db.rollback()
 
     def cursor(self):
         raw = self.db.cursor()
         class Cursor:
             def execute(self, sql, args):
+                sql = sql.replace("INSERT IGNORE", "INSERT OR IGNORE")
                 raw.execute(sql.replace("%s", "?").replace("CURRENT_TIMESTAMP(6)", "CURRENT_TIMESTAMP"), args)
                 self.rowcount = raw.rowcount
 
@@ -52,6 +75,7 @@ class NpcApiTestCase(unittest.TestCase):
         state = SimpleNamespace(
             gate=main.RequestGate(), pool=self.pool, world="渡口", scenes={"tavern": {}}, characters={"innkeeper": {}},
             client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=self.create))),
+            summary_tasks={},
         )
         patcher = patch.object(main.app, "state", state)
         patcher.start()
@@ -78,6 +102,42 @@ class NpcApiTestCase(unittest.TestCase):
 
 
 class ChatFlowTest(NpcApiTestCase):
+    def test_staged_reply_and_retry(self):
+        self.model("那是五年前的事了。")
+        final = self.create.return_value
+        prelude = "容我想想，那是几时的事来着……"
+        decision = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content=json.dumps(dict(decision="recall", prelude=prelude))))])
+        self.create.side_effect = [decision, final]
+        payload = dict(request_id="staged", player_id="save1", character_id="innkeeper",
+                       scene_id="tavern", game_minute=1, message="上次大水是哪一年？")
+        path = "/npc/chat/message/stream"
+        response = self.client.post(path, json=payload)
+        self.assertEqual(response.headers["content-type"], "application/x-ndjson")
+        phase, result = map(json.loads, response.text.splitlines())
+        self.assertEqual(phase, dict(type="decision", decision="recall", prelude=prelude))
+        self.assertEqual(self.prompt()["spoken_prelude"], prelude)
+        self.assertEqual(result, dict(type="result", result=dict(reply="那是五年前的事了。", end_dialogue=False)))
+        self.assertEqual(json.loads(self.client.post(path, json=payload).text), result)
+        self.assertEqual(self.client.post("/npc/chat/message", json=payload).json(), result["result"])
+        self.assertEqual(self.create.await_count, 2)
+        self.assertEqual(self.pool.db.execute("SELECT COUNT(*) FROM npc_chat_history").fetchone(), (1,))
+
+    def test_invalid_pause_decision_falls_back_to_direct_reply(self):
+        self.model("早啊。")
+        self.create.side_effect = [
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content='{"decision":"think","prelude":null}'))]),
+            self.create.return_value,
+        ]
+        response = self.client.post("/npc/chat/message/stream", json=dict(
+            request_id="staged", player_id="save1", character_id="innkeeper",
+            scene_id="tavern", game_minute=1, message="早上好。"))
+        phase, result = map(json.loads, response.text.splitlines())
+        self.assertEqual(phase, dict(type="decision", decision="reply", prelude=None))
+        self.assertEqual(result["result"]["reply"], "早啊。")
+        self.assertNotIn("spoken_prelude", self.prompt())
+
     def test_lead_removal_keeps_only_explicit_memory(self):
         lead = dict(key="wine", event="酒的来历", clue="私有估值", willingness=0,
                     disclose_when="问年份", memory_event="你持有了一瓶酒。")
@@ -138,6 +198,195 @@ class ChatFlowTest(NpcApiTestCase):
         self.post("slot", 409, boundary="left", game_minute=1)
         self.post("accost", player_id="other")
         self.assertEqual(self.prompt()["recent_dialogue"], [])
+
+
+class SessionFlowTest(NpcApiTestCase):
+    def test_pending_summary_recall_and_current_state(self):
+        asyncio.run(self.exercise_sessions())
+
+    async def exercise_sessions(self):
+        main.app.state.summary_slots = asyncio.Semaphore(2)
+        summary_started = asyncio.Event()
+        finish_summary = asyncio.Event()
+        old_quote = "我只说过这酒酿了十二年。"
+        questions = {}
+
+        async def model(**kwargs):
+            instruction, prompt = [item["content"] for item in kwargs["messages"]]
+            facts = json.loads(prompt)
+            if "memory_updates 数组" in instruction:
+                if facts["session"]["session_id"] == "first":
+                    self.assertEqual(len(facts["dialogue"]), 50)
+                    summary_started.set()
+                    await finish_summary.wait()
+                    result = {"summary": "玩家问过酒龄。老板娘承诺以后先说明报价是否含酒。",
+                              "memory_updates": [{"text": "报价时先说明是否含酒。", "replace_id": None}],
+                              "retrieval_memories": [
+                                  {"text": "老板娘曾说这瓶酒陈酿了十二年。", "kind": "past_event",
+                                   "entities": ["酒", "酒龄", "年份"], "source_turns": [facts["dialogue"][0]["turn_revision"]]},
+                                  {"text": "编造的绝版苹果。", "kind": "past_event",
+                                   "entities": ["苹果"], "source_turns": [9999]},
+                              ]}
+                else:
+                    self.assertEqual(facts["existing_memories"][0]["source_session_ids"], ["first"])
+                    result = {"summary": "玩家回顾了酒龄，并要求以后也说明酒的年份。",
+                              "memory_updates": [{"text": "报价时先说明是否含酒，有酒时注明年份。",
+                                                  "replace_id": facts["existing_memories"][0]["id"]}]}
+            elif "候选会话元数据" in instruction:
+                if facts["message"] == "昨天你说这酒多少年？":
+                    self.assertEqual(facts["candidates"][0]["session_id"], "first")
+                    self.assertNotIn(old_quote, prompt)
+                    result = {"decision": "recall", "session_id": "first", "prelude": "让我回想一下……"}
+                elif facts["message"] == "上次你答应我什么？":
+                    result = {"decision": "clarify", "session_id": None, "prelude": None}
+                elif facts["message"] in ("这瓶酒的年份呢？", "你说酒龄的原话是什么？"):
+                    hit = next(item for item in facts["memory_candidates"] if item["kind"] == "past_event")
+                    if "原话" in facts["message"]:
+                        result = {"decision": "recall", "session_id": "first", "prelude": "让我回想一下……",
+                                  "memory_ids": [hit["id"]]}
+                    else:
+                        result = {"decision": "reply", "session_id": None, "prelude": None,
+                                  "memory_ids": [hit["id"], "invented-id"]}
+                else:
+                    result = {"decision": "reply", "session_id": None, "prelude": None}
+            else:
+                current = facts["current"]
+                key = current.get("message", "")
+                questions.setdefault(key, []).append(facts)
+                if current["session_id"] == "first":
+                    reply = old_quote
+                elif facts.get("recall_needs_clarification"):
+                    reply = "您指的是哪一次？"
+                elif "recalled_session" in facts:
+                    reply = "那时我说十二年。现在已经喝完了。"
+                else:
+                    reply = "眼下有什么事？"
+                result = {"reply": reply, "end_dialogue": facts["operation"] == "wrapup",
+                          "revealed_lead_keys": []}
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(result)))])
+
+        self.create.side_effect = model
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            async def post(op, minute, *, status=200, **fields):
+                self.counter += 1
+                request = dict(player_id="save1", character_id="innkeeper", scene_id="tavern",
+                               request_id=str(self.counter), game_minute=minute, **fields)
+                response = await client.post("/npc/chat/" + op, json=request)
+                self.assertEqual(response.status_code, status, response.text)
+                if op.endswith("/stream"):
+                    return list(map(json.loads, response.text.splitlines()))
+                return response.json()
+
+            await post("lead", 0, key="wine", event="带了酒。", clue="十二年陈酿。", willingness=1,
+                       disclose_when="问酒龄")
+            for minute in range(1, 26):
+                await post("message", minute, session_id="first", message=f"原话 {minute}")
+            await post("slot", 26, boundary="left")
+            await post("message", 26, status=409, session_id="different", message="旧会话还开着。")
+            await post("session/close", 27, session_id="first")
+            await asyncio.wait_for(summary_started.wait(), timeout=2)
+            await post("lead/remove", 1440, key="wine", memory_event="你不再持有这瓶酒。")
+            await post("idle", 1441, key="drank", event="谈崩后，客人喝光了酒。")
+            await post("message", 1442, session_id="second", message="今天好吗？")
+            pending = questions["今天好吗？"][-1]
+            self.assertEqual(pending["past_timeline"][-1]["status"], "pending_summary")
+            self.assertEqual(pending["current_session"]["dialogue"], [])
+            self.assertNotIn(old_quote, json.dumps(pending, ensure_ascii=False))
+            self.assertEqual(pending["current_situation"]["events"][-1]["event"], "谈崩后，客人喝光了酒。")
+            self.assertEqual(pending["current_situation"]["leads"], {})
+            finish_summary.set()
+            await asyncio.wait_for(
+                asyncio.gather(*(task for task, _ in main.app.state.summary_tasks.values())), timeout=2,
+            )
+            phase, result = await post("message/stream", 1443, session_id="second", message="昨天你说这酒多少年？")
+            self.assertEqual(phase, dict(type="decision", decision="recall", prelude="让我回想一下……"))
+            self.assertEqual(result["result"]["reply"], "那时我说十二年。现在已经喝完了。")
+            recalled = questions["昨天你说这酒多少年？"][-1]
+            self.assertEqual(len(recalled["recalled_session"]["dialogue"]), 50)
+            self.assertEqual(recalled["recalled_session"]["dialogue"][1]["text"], old_quote)
+            self.assertEqual(recalled["recalled_session"]["dialogue"][1]["speaker"], "npc")
+            self.assertEqual(recalled["recalled_session"]["scene_id"], "tavern")
+            self.assertEqual(recalled["current_situation"]["leads"], {})
+            self.assertEqual(recalled["personal_memories"][0]["source_session_ids"], ["first"])
+            await post("message", 1444, session_id="second", message="上次你答应我什么？")
+            self.assertTrue(questions["上次你答应我什么？"][-1]["recall_needs_clarification"])
+            await post("message", 1445, session_id="second", message="我今天买了苹果。")
+            next_prompt = questions["我今天买了苹果。"][-1]
+            self.assertNotIn("recalled_session", next_prompt)
+            self.assertNotIn(old_quote, json.dumps(next_prompt, ensure_ascii=False))
+            self.assertNotIn("让我回想一下", json.dumps(next_prompt, ensure_ascii=False))
+            self.assertNotIn("retrieved_memories", next_prompt)
+            self.assertNotIn("编造的绝版苹果", json.dumps(next_prompt, ensure_ascii=False))
+            phase, _ = await post("message/stream", 1445, session_id="second", message="这瓶酒的年份呢？")
+            self.assertEqual(phase, dict(type="decision", decision="reply", prelude=None))
+            content = questions["这瓶酒的年份呢？"][-1]
+            evidence, = content["retrieved_memories"]
+            self.assertEqual(evidence["text"], "老板娘曾说这瓶酒陈酿了十二年。")
+            self.assertNotIn("recalled_session", content)
+            self.assertEqual(content["current_situation"]["leads"], {})
+            phase, _ = await post("message/stream", 1445, session_id="second", message="你说酒龄的原话是什么？")
+            self.assertEqual(phase["decision"], "recall")
+            exact = questions["你说酒龄的原话是什么？"][-1]["recalled_session"]["dialogue"]
+            self.assertEqual([line["text"] for line in exact], ["原话 1", old_quote])
+            journal = main.store.history(self.pool, SimpleNamespace(player_id="save1", character_id="innkeeper"))
+            self.assertNotIn(old_quote, json.dumps(journal, ensure_ascii=False))
+            self.assertEqual(len([row for row in journal if row[2].get("session_id") == "first"]), 26)
+            await post("message", 1446, session_id="second", message="以后报价时也请告诉我酒的年份。")
+            await post("session/close", 1447, session_id="second")
+            await asyncio.wait_for(
+                asyncio.gather(*(task for task, _ in main.app.state.summary_tasks.values())), timeout=2,
+            )
+            await post("message", 1448, session_id="third", message="又见面了。")
+            memory, = questions["又见面了。"][-1]["personal_memories"]
+            self.assertEqual(memory["id"], recalled["personal_memories"][0]["id"])
+            self.assertEqual(memory["source_session_ids"], ["first", "second"])
+
+    def test_confirmed_wrapup_closes_once_and_replays_original_reply(self):
+        self.model("改日见。", end=True)
+        with patch("main.sessions.schedule_summary"):
+            payload = dict(session_id="night", request_id="bye", game_minute=3, mode="required")
+            self.assertEqual(self.post("wrapup", **payload)["reply"], "改日见。")
+            self.assertEqual(self.post("wrapup", **payload)["reply"], "改日见。")
+            self.post("wrapup", 409, **{**payload, "mode": "optional"})
+            self.post("message", 409, session_id="night", message="等等")
+        self.assertEqual(self.create.await_count, 1)
+        row = self.pool.db.execute("SELECT start_minute,end_minute FROM npc_chat_session").fetchone()
+        self.assertEqual(row, (3, 3))
+        self.assertEqual(self.pool.db.execute("SELECT COUNT(*) FROM npc_chat_turn").fetchone(), (1,))
+
+    def test_vector_index_recalls_synonyms_and_reuses_cached_evidence(self):
+        async def exercise():
+            state = main.app.state
+
+            async def embed(**kwargs):
+                return SimpleNamespace(data=[
+                    SimpleNamespace(index=index, embedding=[1.0, 0.0])
+                    for index, _ in enumerate(kwargs["input"])
+                ])
+
+            create = AsyncMock(side_effect=embed)
+            state.embedding_client = SimpleNamespace(embeddings=SimpleNamespace(create=create))
+            state.embedding_namespace = "test/model"
+            state.embedding_model = "model"
+            session = main.session_store.Session("older", "tavern", 1, 1, 2, 2, {
+                "summary": "商量过付款。",
+                "memory_updates": [],
+                "retrieval_memories": [{"text": "掌柜同意赊欠。", "kind": "promise",
+                                        "entities": [], "source_turns": [1]}],
+            })
+            request = SimpleNamespace(player_id="save1", character_id="innkeeper", message="明日再付")
+            first = await main.memory_retrieval.search(state, request, [session])
+            second = await main.memory_retrieval.search(state, request, [session])
+            self.assertEqual([entry["text"] for entry in first], ["掌柜同意赊欠。"])
+            self.assertEqual(second, first)
+            self.assertEqual(create.await_args_list[0].kwargs["input"], ["明日再付", "掌柜同意赊欠。"])
+            self.assertEqual(create.await_args_list[1].kwargs["input"], ["明日再付"])
+            create.side_effect = ValueError("Invalid embedding response")
+            request.message = "还能赊欠吗"
+            fallback = await main.memory_retrieval.search(state, request, [session])
+            self.assertEqual([entry["id"] for entry in fallback], [first[0]["id"]])
+
+        asyncio.run(exercise())
 
 
 if __name__ == "__main__":

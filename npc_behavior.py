@@ -8,6 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 import npc_evolution_store as evolution
 import npc_behavior_store as store
+from npc_world import world_context
 
 router = APIRouter(prefix="/npc/behavior", tags=["NPC behavior"])
 Identifier = Annotated[str, Field(min_length=1, max_length=64)]
@@ -84,8 +85,8 @@ async def decide(state, request):
     if cached is not None:
         return cached
     memory = await run_in_threadpool(evolution.context, state.pool, request)
-    facts = dict(**memory, world=state.world, scene=state.scenes[request.scene_id],
-                 character=state.characters[request.character_id], description=request.description,
+    query = "\n".join([request.description, *(option.description for option in request.options)])
+    facts = dict(**memory, **world_context(state, request, query), description=request.description,
                  options=[option.model_dump() for option in request.options])
     try:
         completion = await state.client.chat.completions.create(

@@ -173,8 +173,10 @@ const inputs={
 };
 const operations={
   "chat/message":["发送消息","message","player_returned"],
+  "chat/message/stream":["发送消息（思考或回忆）","message","player_returned"],
   "chat/accost":["主动搭话","player_returned"],
   "chat/wrapup":["结束对话","mode","reason?","message?","player_returned"],
+  "chat/session/close":["封存会话"],
   "chat/idle":["记录事件","key","event"],
   "chat/lead":["添加线索","key","event","clue","willingness","disclose_when","memory_event?"],
   "chat/lead/remove":["移除线索","key","memory_event?"],
@@ -187,6 +189,7 @@ const operations={
   "evolution/learn":["学习经验"]
 };
 const op=()=>$("operation").value;
+const sessionOps=new Set(["chat/message","chat/message/stream","chat/accost","chat/wrapup","chat/session/close"]);
 const decisions=new Map();
 const identity=data=>JSON.stringify([data.player_id,data.character_id]);
 const uid=()=>crypto.randomUUID();
@@ -204,6 +207,9 @@ function params(){
   $("clock").hidden=!op().startsWith("chat/");
   $("minute").disabled=$("clock").hidden;
   $("scene").disabled=$("clock").hidden&&op()!=="behavior/choose";
+  $("sessionField").hidden=!sessionOps.has(op());
+  $("sessionId").disabled=$("sessionField").hidden;
+  $("sessionId").required=op()==="chat/session/close";
   for(const spec of operations[op()].slice(1)){
     const key=spec.replace("?","");
     const [label,rows,tip,values]=inputs[key];
@@ -222,6 +228,7 @@ function prepare(){
   if(!history)data.request_id=requestId;
   if(!$("scene").disabled)data.scene_id=$("scene").value;
   if(!$("minute").disabled)data.game_minute=Number($("minute").value);
+  if(!$("sessionId").disabled&&$("sessionId").value.trim())data.session_id=$("sessionId").value.trim();
   for(const el of $("params").querySelectorAll("[name]")){
     const value=el.value.trim();
     if(!el.required&&!value)continue;
@@ -253,6 +260,7 @@ $("operation").onchange=params;
 $("fresh").onclick=()=>{
   $("player").value="studio-"+uid().slice(0,12);
   $("minute").value=0;
+  $("sessionId").value="";
   refresh();
 };
 $("copy").onclick=async()=>{
@@ -263,6 +271,25 @@ $("copy").onclick=async()=>{
   setTimeout(()=>$("copy").textContent="复制请求",1600);
 };
 $("clear").onclick=()=>$("logs").replaceChildren();
+async function streamReply(path,data,onDecision){
+  const response=await fetch(path,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)
+  });
+  if(!response.ok)throw new Error(await response.text());
+  let pending="";
+  for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
+    const lines=(pending+chunk).split("\n");
+    pending=lines.pop();
+    for(const line of lines){
+      if(!line.trim())continue;
+      const event=JSON.parse(line);
+      if(event.type==="decision")onDecision(event);
+      if(event.type==="error")throw new Error(event.status+" "+event.detail);
+      if(event.type==="result")return event.result;
+    }
+  }
+  throw new Error("连接已结束，未收到正式回复");
+}
 $("api").onsubmit=async e=>{
   e.preventDefault();
   if(offline||busy)return;
@@ -277,18 +304,26 @@ $("api").onsubmit=async e=>{
   $("api").inert=true;
   $("send").disabled=true;
   $("fresh").disabled=true;
+  let decision;
+  const requestDetails="\n\n请求\n"+pretty(data);
   try{
-    const result=await request(path,method==="GET"?{}:{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+    const result=action==="chat/message/stream"
+      ? await streamReply(path,data,event=>{
+          decision=event;
+          if(event.prelude)head.textContent=label+" · "+event.prelude;
+          body.textContent=pretty(event)+requestDetails;
+        })
+      : await request(path,method==="GET"?{}:{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
     head.textContent=label+" · 成功";
-    body.textContent=pretty(result)+"\n\n请求\n"+pretty(data);
+    body.textContent=pretty(decision?{decision,result}:result)+requestDetails;
     if(action==="behavior/choose")decisions.set(identity(data),data.request_id);
-    if(action==="chat/message")$("params").querySelector("textarea").value="";
+    if(action==="chat/message"||action==="chat/message/stream")$("params").querySelector("textarea").value="";
     requestId=uid();
     preview();
   }catch(err){
     head.textContent=label+" · 失败";
     head.className="error";
-    body.textContent=err.message+"\n\n请求\n"+pretty(data);
+    body.textContent=err.message+(decision?"\n\n"+pretty(decision):"")+requestDetails;
   }finally{
     busy=false;
     $("api").inert=false;

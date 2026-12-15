@@ -36,9 +36,17 @@
 
 | 文件 | 内容 | 接入示例 |
 | --- | --- | --- |
-| `config/game1/world.json` | `description` 写共享世界背景 | 所有角色共用，启动时读取 |
+| `config/game1/world.json` | `description` 写共享世界背景，`knowledge` 可选 | 聊天和行为选择按角色及话题检索 |
 | `config/game1/scenes/tavern.json` | `description` 写地点及环境 | 请求传 `"scene_id": "tavern"` |
 | `config/game1/characters/innkeeper.json` | `name`、`persona`、`personality`、`speech_example` 分别写名字、身份背景、初始性格、台词示例 | 请求传 `"character_id": "innkeeper"` |
+
+世界观和场景的 `description` 对使用它们的角色始终可见。可在工作台的 JSON 页编辑世界观的 `knowledge` 数组。每条提供唯一 `id` 和最多 600 字的 `text`，按需填写 `regions`、`people`、`events`、`eras` 四组标签。
+
+- `visibility` 默认 `draft`，仅供编辑。`public` 允许所有角色检索。`restricted` 必须填写 `known_by` 角色 ID 列表。涉及人物和知情人分别填写，披露条件仍用线索系统管理。
+- 先过滤知情范围，再用玩家本句或行为问题及选项做词面匹配，最多取三条。角色 ID 命中 `people` 或 `character_tags` 与条目标签相交时保留原分；仅 `scene_tags` 相交时扣减一半的衰减比例；其余按完整 `decay` 扣减（0 到 1，默认 0.35）。得分低于 0.1 的条目跳过。
+- 长篇原文可用 `python npc_world.py lore.txt drafts.json` 离线切分。输入使用 UTF-8，输出指定新文件。程序按行分段，超长段优先在句末切开，草稿 ID 含行号和段内序号。审核后将条目并入 `knowledge`，补充标签和可知范围。公开信息与秘密混在同一段时请拆开。
+
+客栈示例中，分别问 `bargain_host` 和 `bargain_guest` “旧渡口的铜铃在哪里？” 两人都能检索迁址史，只有老板娘能检索铜铃的去向。
 
 例如，要在现有酒馆加入一名船夫，新建 `config/game1/characters/ferryman.json` 并写入：
 
@@ -139,6 +147,7 @@ Send-Npc '/npc/evolution/learn' ($npc + @{ request_id = 'learn-1' })
 | 游戏何时调用 | 接口（POST） | 额外字段与结果 |
 | --- | --- | --- |
 | 玩家说话 | `/npc/chat/message` | 传 `message`，显示返回的 `reply` |
+| 玩家说话，允许 NPC 先说过渡台词 | `/npc/chat/message/stream` | 请求体与 `/npc/chat/message` 相同，逐行读取 NDJSON |
 | NPC 主动搭话 | `/npc/chat/accost` | 返回开场台词 `reply` |
 | NPC 身边发生了事 | `/npc/chat/idle` | 传 `key, event`，同一 key 可追加新进展，返回 `recorded` |
 | 加入可透露的剧情线索 | `/npc/chat/lead` | 传当前未使用的 `key`、线索背景 `event`、线索 `clue`、透露条件 `disclose_when`、意愿 `willingness`（0 等玩家问，1 可暗示，2 可主动说）。可选 `memory_event`，返回 `recorded` |
@@ -152,6 +161,53 @@ Send-Npc '/npc/evolution/learn' ($npc + @{ request_id = 'learn-1' })
 | 一轮行为反馈已结算 | `/npc/evolution/learn` | 仅传三个公共字段。处理已反馈且尚未学习的决定，返回处理范围和经验，每条经验附来源决定 ID |
 
 查询行为记录使用 **GET** `/npc/behavior/history?player_id=…&character_id=…`。每项包含原请求 `request`、决定 `behavior` 和 `feedback`，尚未回传时反馈为 null。三个演化接口均由游戏显式触发，可在章节结算等时点分别调用。
+
+### 思考与回忆
+
+在开发者工作台选择「发送消息（思考或回忆）」。游戏端也可以调用同一个流式接口，按换行解析每个 JSON 对象。一次回忆可能依次返回：
+
+```jsonl
+{"type":"decision","decision":"recall","prelude":"容我想想，那是几时的事来着……"}
+{"type":"result","result":{"reply":"那是五年前的事了。","end_dialogue":false}}
+```
+
+`decision` 可取 `reply`（直接回答）、`think`（权衡）或 `recall`（回忆）。收到非空的 `prelude` 就可以立即展示。正式回复在 `result.reply` 中，存档也以这条回复为准。判别超时或输出无效时按 `reply` 继续，`prelude` 为 null。
+
+流中的 `error` 事件包含 `status` 和 `detail`。连接中断或收到可重试错误时，沿用原请求及 `request_id`。如果之前已经存档，重试只返回已保存的 `result`。
+
+### 按轮管理会话
+
+游戏端为每轮对话指定一个新的 `session_id`。同一个玩家和 NPC 同时可以有一轮进行中的会话。开发者工作台切换聊天接口时会保留输入的会话 ID，便于使用同一个 ID 验证整轮流程。
+
+1. 调用 `/npc/chat/message`、`/npc/chat/message/stream` 或 `/npc/chat/accost` 时传会话 ID。第一条成功发言会开启该会话，后续发言使用相同的 ID 和场景。事件和线索继续通过各自的接口记录。
+2. 调用 `/npc/chat/wrapup` 时传同一 ID。NPC 确定告别时，服务会同时存档告别台词并封存会话。游戏也可以显式调用 `/npc/chat/session/close`，传入聊天公共字段和会话 ID。暂时离开或返回继续调用 `/npc/chat/slot`，回来可以接着聊同一轮。
+3. 下一轮换用新 ID。逐轮摘要会在封存后后台生成。生成期间，下一轮会看到这轮的待摘要状态。摘要生成失败时保留原话和待摘要状态，后续会话请求或使用相同请求 ID 重试封存可以重新安排摘要。
+
+默认上下文独立提供当前事件、有效线索、本轮近期原话、过去的会话摘要和个人记忆。过去的事件和摘要按游戏时间排列。个人记忆从封存会话提炼，可以更新已有条目，每条都能追溯到来源会话。
+
+玩家明确回指过去时，服务根据当前游戏分钟和最近 50 个闭合会话的时间、场景及摘要定位。指代模糊时 NPC 会追问。定位后仅本次回答会看到那轮原文。流式接口可以先发送过渡台词，随后发送正式回答。判别需要回忆前，服务会并行准备普通回复；需要回忆时会根据历史原话重新生成。
+
+验证时可以在第 1 轮谈酒龄并封存，然后登记喝完酒的事件并移除酒的线索。第 2 轮换新 ID，把游戏分钟向后推进一天，再问「昨天你说这酒多少年？」。NPC 可以回忆昨天的答复，并根据今天的事件知道酒已经喝完。
+
+未传 `session_id` 的客户端沿用原聊天流程。逐轮摘要由封存触发，旧存档仍可调用 `/npc/evolution/compress`。
+
+### 按话题检索记忆
+
+逐轮摘要会提取带来源的记忆条目，例如「修船匠提出用刨子抵房钱，老板娘没有答应」。已有的个人记忆可一同被检索，修订后使用最新版本。旧会话如果尚无独立条目，可以用已有的会话摘要参与检索。
+
+带 `session_id` 的聊天会在同一玩家与 NPC 的已封存会话中检索，再由判别模型挑选最多三条有助于当次回复的证据。普通问答使用证据摘要。需要引用原话时，优先读取命中条目的来源发言。游戏当前的事件、线索和披露条件仍然决定当前如何行动。
+
+默认使用关键词和实体匹配。如有 OpenAI 兼容的向量服务，可以在 `.env` 中启用向量相似度，再重启服务。填写实际的接口根路径、模型名和对应密钥。本地服务无需密钥时可省略第三项。
+
+```dotenv
+NPC_EMBEDDING_BASE_URL=http://127.0.0.1:8001/v1
+NPC_EMBEDDING_MODEL=your-embedding-model
+NPC_EMBEDDING_API_KEY=your-embedding-key
+```
+
+向量检索会把当前消息和尚未缓存的记忆文本发送给上面配置的服务。记忆向量缓存在 MySQL。当前版本每次最多对 160 条候选比较向量，其他条目仍可通过关键词命中。向量服务超时或失败时继续使用关键词和实体匹配。
+
+工作台验证时，用第一轮聊「能否拿刨子抵房钱」后封存。下一轮分别问「还能用工具抵房钱吗？」和「你说刨子抵房钱时的原话是什么？」。前者可以参考历史证据，后者可以定位原话。换成「今天买了苹果」可观察 NPC 是否自然地按当前话题回复。
 
 ## 5. 重试与排查
 

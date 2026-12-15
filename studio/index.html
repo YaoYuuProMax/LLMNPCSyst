@@ -30,6 +30,7 @@
         <div class="pair"><label>测试角色<select id="character"></select></label><label>所在场景<select id="scene"></select></label></div>
         <div class="pair"><label>玩家 ID<input id="player" maxlength="64" required></label><label id="clock">游戏分钟<input id="minute" type="number" value="0" min="0" required></label></div>
         <label>调用接口<select id="operation"></select></label>
+        <label id="sessionField" hidden>会话 ID<input id="sessionId" maxlength="64" placeholder="同一轮对话使用同一个 ID"></label>
         <code id="endpoint"></code>
         <div id="params"></div>
         <div class="row actions"><button type="button" id="copy">复制请求</button><button class="primary" id="send">发送请求 ↗</button></div>

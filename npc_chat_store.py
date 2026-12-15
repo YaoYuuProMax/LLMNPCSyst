@@ -4,6 +4,8 @@ from pathlib import Path
 from fastapi import HTTPException
 from pymysql.err import IntegrityError
 
+import npc_session_store as sessions
+
 SCHEMA = Path(__file__).resolve().parent / "db" / "002_npc_chat.sql"
 
 
@@ -24,33 +26,56 @@ def history(pool, request):
                 for revision, operation, payload, response, keys in cursor.fetchall()]
 
 
-def previous_result(rows, operation, request):
-    for _, saved_operation, payload, response, _ in rows:
+def previous_result(rows, operation, request, pool=None):
+    for revision, saved_operation, payload, response, _ in rows:
         if payload["request_id"] == request.request_id:
             incoming = request.model_dump()
-            if operation in {"lead", "lead_remove"} and "memory_event" not in payload and incoming.get("memory_event") is None:
-                incoming.pop("memory_event", None)
+            for field in ("memory_event", "session_id"):
+                if field not in payload and incoming.get(field) is None:
+                    incoming.pop(field, None)
+            if saved_operation == operation and payload.get("session_id") == incoming.get("session_id") and (
+                    payload.get("session_id") and "reply" not in response and operation != "session_close"):
+                player, npc = sessions.read_turn(pool, request, revision)
+                if "message" in incoming:
+                    payload = {**payload, "message": player}
+                response = {**response, "reply": npc}
             if operation == saved_operation and incoming == payload:
                 return response
             raise HTTPException(409, "request_id already used for a different request")
     return None
 
 
-def append(pool, revision, operation, request, response, revealed):
+def append(pool, revision, operation, request, response, revealed, active_session=None):
+    session_id = getattr(request, "session_id", None)
+    payload = request.model_dump()
+    journal_response = response
+    if session_id and operation != "session_close":
+        payload.pop("message", None)
+        journal_response = {key: value for key, value in response.items() if key != "reply"}
     try:
         with pool.connection() as conn, conn.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO npc_chat_history "
-                "(player_id,character_id,revision,request_id,operation,request_json,"
-                "response_json,revealed_keys_json) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
-                (request.player_id, request.character_id, revision, request.request_id,
-                 operation, request.model_dump_json(), json.dumps(response, ensure_ascii=False),
-                 json.dumps(revealed, ensure_ascii=False)),
-            )
+            if session_id:
+                conn.begin()
+            try:
+                cursor.execute(
+                    "INSERT INTO npc_chat_history "
+                    "(player_id,character_id,revision,request_id,operation,request_json,"
+                    "response_json,revealed_keys_json) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                    (request.player_id, request.character_id, revision, request.request_id,
+                     operation, json.dumps(payload, ensure_ascii=False), json.dumps(journal_response, ensure_ascii=False),
+                     json.dumps(revealed, ensure_ascii=False)),
+                )
+                if session_id:
+                    sessions.write_turn(cursor, revision, operation, request, response, active_session)
+                    conn.commit()
+            except Exception:
+                if session_id:
+                    conn.rollback()
+                raise
     except IntegrityError as exc:
         if exc.args[0] != 1062:
             raise
-        cached = previous_result(history(pool, request), operation, request)
+        cached = previous_result(history(pool, request), operation, request, pool)
         if cached is not None:
             return cached
         raise HTTPException(409, "Chat history changed; retry with the same request_id") from exc

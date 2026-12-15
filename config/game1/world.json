@@ -1,1 +1,39 @@
-{"description":"河港小镇靠摆渡为生，每逢大雾便会停航。"}
+{
+  "description": "河港小镇靠摆渡为生，每逢大雾便会停航。渡口旅店就在南岸石阶旁，船停了，等着过河的人便来店里歇脚。镇上用铜钱结账。",
+  "scene_tags": {"tavern": ["南岸"], "bargaining": ["南岸"]},
+  "character_tags": {"innkeeper": ["南岸", "旧渡口"], "bargain_host": ["南岸", "旧渡口"]},
+  "knowledge": [
+    {
+      "id": "ferry_move",
+      "text": "五年前夏天，洪水冲垮了旧渡口的木桥。入秋后，船家把渡口迁到镇南，旧渡口只剩一对拴船的石桩。",
+      "regions": ["旧渡口", "南岸"],
+      "events": ["洪水", "迁址"],
+      "eras": ["五年前"],
+      "visibility": "public"
+    },
+    {
+      "id": "old_bell",
+      "text": "旧渡口的铜铃是老板娘在洪水退后从泥里捡回来的。她把铜铃收在柜台下的茶叶罐里，打算等老船工回来时还给他。",
+      "regions": ["旧渡口"],
+      "people": ["bargain_host"],
+      "events": ["洪水", "铜铃"],
+      "visibility": "restricted",
+      "known_by": ["bargain_host"]
+    },
+    {
+      "id": "sailing_signal",
+      "text": "雾散后，船家会在南岸挂起一面蓝布旗。旅店楼上的窗户正对旗杆，住客常托店里的人看见旗子就叫醒自己。",
+      "regions": ["南岸"],
+      "events": ["复航", "开船", "蓝布旗"],
+      "visibility": "public",
+      "decay": 0.15
+    },
+    {
+      "id": "market",
+      "text": "每逢初五和二十，北岸有早集。卖茶的摊主常搭头班船过去，晌午回来时会捎些刚出炉的芝麻饼。",
+      "regions": ["北岸"],
+      "events": ["早集", "赶集", "芝麻饼"],
+      "visibility": "public"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 
@@ -16,6 +16,7 @@ class ChatRequest(BaseModel):
 
 
 class SpeechRequest(ChatRequest):
+    session_id: Optional[str] = Field(None, min_length=1, max_length=64)
     player_returned: bool = Field(False, description="本次发言同时标记玩家回来")
 
 
@@ -46,6 +47,10 @@ class SlotRequest(ChatRequest):
     boundary: Literal["left", "returned"]
 
 
+class SessionCloseRequest(ChatRequest):
+    session_id: str = Field(min_length=1, max_length=64)
+
+
 class WrapupRequest(SpeechRequest):
     mode: Literal["required", "optional"]
     reason: Optional[str] = Field(None, min_length=1, max_length=2000)
@@ -60,6 +65,33 @@ class SpeechResult(BaseModel):
 class ModelReply(SpeechResult):
     model_config = ConfigDict(extra="forbid", strict=True)
     revealed_lead_keys: list[str]
+
+
+class PauseDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    decision: Literal["reply", "think", "recall"]
+    prelude: Optional[str] = Field(min_length=1, max_length=120)
+
+    @model_validator(mode="after")
+    def match_prelude_to_decision(self):
+        if (self.decision in {"think", "recall"}) != (self.prelude is not None):
+            raise ValueError("Only think and recall require a prelude")
+        if self.prelude and len(self.prelude.splitlines()) != 1:
+            raise ValueError("The prelude must be one line")
+        return self
+
+
+class SessionDecision(PauseDecision):
+    decision: Literal["reply", "think", "recall", "clarify"]
+    session_id: Optional[str] = Field(min_length=1, max_length=64)
+    memory_ids: list[str] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def match_session_to_decision(self):
+        if (self.decision == "recall") != (self.session_id is not None):
+            raise ValueError("Only recall selects a past session")
+        return self
 
 
 class EventReceipt(BaseModel):

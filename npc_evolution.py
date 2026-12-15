@@ -77,7 +77,7 @@ async def compress(state, request, previous):
     rows = await run_in_threadpool(chat.history, state.pool, request)
     summaries = store.summaries_from(previous)
     covered = summaries[-1]["end_revision"] if summaries else 0
-    pending = [row for row in rows[:-20] if row[0] > covered]
+    pending = [row for row in rows[:-20] if row[0] > covered and not row[2].get("session_id")]
     segments = []
     for index in range(0, len(pending) - 9, 10):
         batch = pending[index:index + 10]
