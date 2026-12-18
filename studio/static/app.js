@@ -224,6 +224,9 @@ const inputs={
   description:["决策问题",2,"例如，是否接受玩家的报价？"],
   options:["可选行为",3,"每行一个选项，编号从 1 开始"],
   request_id:["行为请求 ID",1,"与对应的行为选择共用"],
+  enabled:["发言和行为参考状态",1,"",[["","保持当前设置"],["true","开启"],["false","关闭"]]],
+  values:["状态数值",3,"例如 {\"low_mood\":5}"],
+  base_revision:["基准版本",1,"接受调整建议时填入返回的 base_revision"],
   feedback:["实际结果",3,"描述游戏结算后的结果"]
 };
 const operations={
@@ -239,6 +242,9 @@ const operations={
   "behavior/choose":["行为选择","description","options"],
   "behavior/feedback":["行为反馈","request_id","feedback"],
   "behavior/history":["查看行为记录"],
+  "state":["查看当前状态"],
+  "state/set":["设置状态","enabled?","values?","base_revision?"],
+  "state/adjust":["建议状态调整","event"],
   "evolution/compress":["压缩记忆"],
   "evolution/personality":["演化性格","event"],
   "evolution/learn":["学习经验"]
@@ -261,7 +267,7 @@ function params(){
   $("params").replaceChildren();
   $("clock").hidden=!op().startsWith("chat/");
   $("minute").disabled=$("clock").hidden;
-  $("scene").disabled=$("clock").hidden&&op()!=="behavior/choose";
+  $("scene").disabled=$("clock").hidden&&!["behavior/choose","state/adjust"].includes(op());
   $("sessionField").hidden=!sessionOps.has(op());
   $("sessionId").disabled=$("sessionField").hidden;
   $("sessionId").required=op()==="chat/session/close";
@@ -273,14 +279,27 @@ function params(){
     el.required=!spec.endsWith("?");
     if(tip)el.placeholder=tip;
     if(key==="options")el.value="接受\n拒绝";
+    if(key==="base_revision"){
+      el.type="number";
+      el.min="0";
+    }
+    if(key==="values")el.oninput=()=>{
+      try{
+        const value=el.value.trim()?JSON.parse(el.value):{};
+        if(!value||typeof value!=="object"||Array.isArray(value))throw new Error();
+        el.setCustomValidity("");
+      }catch{
+        el.setCustomValidity("请输入 JSON 对象，例如 {\"low_mood\":5}");
+      }
+    };
     if(key==="memory_event")el.title=tip;
   }
   refresh();
 }
 function prepare(){
   const data={player_id:$("player").value.trim(),character_id:$("character").value};
-  const history=op()==="behavior/history";
-  if(!history)data.request_id=requestId;
+  const action=op(), get=action==="behavior/history"||action==="state";
+  if(!get&&!action.startsWith("state/"))data.request_id=requestId;
   if(!$("scene").disabled)data.scene_id=$("scene").value;
   if(!$("minute").disabled)data.game_minute=Number($("minute").value);
   if(!$("sessionId").disabled&&$("sessionId").value.trim())data.session_id=$("sessionId").value.trim();
@@ -290,10 +309,15 @@ function prepare(){
     if(el.name==="options")data.options=value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map((description,index)=>({key:index+1,description}));
     else if(el.name==="willingness")data.willingness=Number(value);
     else if(el.name==="player_returned")data.player_returned=value==="true";
+    else if(el.name==="enabled")data.enabled=value==="true";
+    else if(el.name==="base_revision")data.base_revision=Number(value);
+    else if(el.name==="values"){
+      if(el.validity.valid)data.values=JSON.parse(value);
+    }
     else data[el.name]=value;
   }
-  const path="/npc/"+op()+(history?"?"+new URLSearchParams(data):"");
-  return {path,data,method:history?"GET":"POST"};
+  const path="/npc/"+action+(get?"?"+new URLSearchParams(data):"");
+  return {path,data,method:get?"GET":"POST"};
 }
 function refresh(){
   requestId=uid();
@@ -396,10 +420,10 @@ async function init(){
   $("hint").textContent=offline?"离线模式可预览和复制请求。联网调试请去掉 --offline 重新启动。":"请求会写入真实存档，调用模型可能产生费用。";
   $("send").disabled=offline;
   $("player").value="studio-"+uid().slice(0,12);
-  for(const [name,title] of Object.entries({chat:"对话与事件",behavior:"行为",evolution:"演化"})){
+  for(const [name,title] of Object.entries({chat:"对话与事件",behavior:"行为",state:"NPC 状态",evolution:"演化"})){
     const group=document.createElement("optgroup");
     group.label=title;
-    for(const [key,[label]] of Object.entries(operations))if(key.startsWith(name+"/"))group.append(new Option(label,key));
+    for(const [key,[label]] of Object.entries(operations))if(key===name||key.startsWith(name+"/"))group.append(new Option(label,key));
     $("operation").append(group);
   }
   selectors();

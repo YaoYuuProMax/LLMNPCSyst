@@ -14,6 +14,7 @@ from openai import APIError, AsyncOpenAI, DEFAULT_TIMEOUT
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from backend import npc_state
 from backend.behavior import store as npc_behavior_store
 from backend.behavior.routes import router as behavior_router
 from backend.chat import store
@@ -28,6 +29,7 @@ from backend.memory import retrieval as memory_retrieval
 from backend.memory import sessions
 from backend.memory import store as session_store
 from backend.paths import PROJECT_ROOT
+from backend.state_routes import router as state_router
 from backend.world import CharacterCard, World, world_context
 
 ROOT = PROJECT_ROOT
@@ -48,6 +50,7 @@ async def lifespan(app):
     app.state.scenes = {p.stem: read_config(p) for p in (config / "scenes").glob("*.json")}
     app.state.characters = {}
     app.state.stories = {}
+    app.state.state_rules = {}
     for path in (config / "characters").glob("*.json"):
         CharacterCard.model_validate(read_config(path)).install(app.state, path.stem)
     pool = PooledDB(pymysql, maxconnections=5, blocking=True, host="127.0.0.1",
@@ -62,6 +65,7 @@ async def lifespan(app):
         await run_in_threadpool(session_store.initialize, pool)
         await run_in_threadpool(npc_behavior_store.initialize, pool)
         await run_in_threadpool(evolution.initialize, pool)
+        await run_in_threadpool(npc_state.initialize, pool)
         timeout = DEFAULT_TIMEOUT.as_dict()
         timeout["connect"] = 15.0
         async with AsyncExitStack() as clients:
@@ -150,15 +154,17 @@ async def ask_pause(state, instructions, facts, result_model, fallback):
 async def decide_pause(state, request, context):
     facts = dict(character=state.characters[request.character_id], message=request.message,
                  recent_dialogue=context["recent_dialogue"][-4:])
+    if "npc_state" in context:
+        facts["npc_state"] = context["npc_state"]
     return await ask_pause(state, PAUSE_INSTRUCTIONS, facts, PauseDecision,
                            PauseDecision(decision="reply", prelude=None))
 
 
-async def decide_session_reply(state, request, candidates, memories):
+async def decide_session_reply(state, request, candidates, memories, state_context):
     facts = dict(character=state.characters[request.character_id], message=request.message,
                  game_minute=request.game_minute, scene_id=request.scene_id,
                  candidates=[session.reference() for session in candidates.values()],
-                 memory_candidates=memories)
+                 memory_candidates=memories, **state_context)
     decision = await ask_pause(state, SESSION_DECISION_INSTRUCTIONS, facts, SessionDecision,
                                SessionDecision(decision="reply", prelude=None, session_id=None))
     if decision.session_id is not None and decision.session_id not in candidates:
@@ -181,6 +187,8 @@ async def generate(operation, request, context, pause=None):
         facts["spoken_prelude"] = pause.prelude
         facts["pause_decision"] = pause.decision
     instructions = INSTRUCTIONS + npc_behavior_store.MEMORY_HINT
+    if "npc_state" in facts:
+        instructions += npc_state.PROMPT_HINT
     if "current_session" in facts:
         instructions += """
 current_situation 中的事件与线索是当前局面，优先用于当前行动和线索披露。
@@ -269,6 +277,8 @@ async def chat_events(operation, request, staged=False):
             context, candidates = await run_in_threadpool(
                 sessions.context, state.pool, request, rows, history_sessions, active,
             )
+            state_context = await run_in_threadpool(npc_state.prompt_context, state, request)
+            context.update(state_context)
             if operation == "message" or (operation == "wrapup" and request.message):
                 draft = asyncio.create_task(generate(operation, request, context))
                 try:
@@ -276,7 +286,7 @@ async def chat_events(operation, request, staged=False):
                     hit_sessions = {item["session_id"] for item in hits}
                     candidates.update({session.session_id: session for session in history_sessions
                                        if session.session_id in hit_sessions and session.end_revision is not None})
-                    decision = await decide_session_reply(state, request, candidates, hits)
+                    decision = await decide_session_reply(state, request, candidates, hits, state_context)
                     hits_by_id = {item["id"]: item for item in hits}
                     evidence = [hits_by_id[key] for key in dict.fromkeys(decision.memory_ids) if key in hits_by_id]
                     pause = decision if staged else None
@@ -307,6 +317,7 @@ async def chat_events(operation, request, staged=False):
                 response, revealed = await generate(operation, request, context)
         else:
             context = await run_in_threadpool(evolution.context, state.pool, request, rows)
+            context.update(await run_in_threadpool(npc_state.prompt_context, state, request))
             pause = None
             if staged:
                 pause = await decide_pause(state, request, context)
@@ -388,3 +399,4 @@ async def consider_dialogue_ending(request: WrapupRequest):
 app.include_router(router)
 app.include_router(behavior_router)
 app.include_router(evolution_router)
+app.include_router(state_router)

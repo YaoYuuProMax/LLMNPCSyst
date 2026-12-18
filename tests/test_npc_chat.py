@@ -37,6 +37,9 @@ class LocalPool:
         self.db.execute("""CREATE TABLE npc_memory_embedding (
             player_id, character_id, embedding_key, vector_json,
             PRIMARY KEY(player_id,character_id,embedding_key))""")
+        self.db.execute("""CREATE TABLE npc_state (
+            player_id, character_id, revision, enabled, values_json,
+            PRIMARY KEY(player_id,character_id))""")
 
     @contextmanager
     def connection(self):

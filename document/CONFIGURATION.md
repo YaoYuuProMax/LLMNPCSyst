@@ -60,6 +60,28 @@ python -m backend.world lore.txt drafts.json
 
 审阅后将条目并入 `knowledge` 或角色的 `story`，补充标签并设置可知范围。
 
+## NPC 状态
+
+角色 JSON 可添加 `states` 对象。键是游戏端使用的状态 ID，`label` 和 `description` 帮助 NPC 理解数值在场景中的含义。
+
+```json
+{
+  "states": {
+    "low_mood": {
+      "label": "低落值",
+      "description": "数值越高越容易回避交谈，遇到挫折时更倾向放弃。",
+      "min": 0,
+      "max": 10,
+      "step": 1,
+      "max_change_per_adjustment": 1,
+      "allow_llm_adjustment": true
+    }
+  }
+}
+```
+
+状态值使用整数，范围包含上下界，刻度从 `min` 起按 `step` 递增。`step` 和 `max_change_per_adjustment` 默认为 1。`allow_llm_adjustment` 默认为 false，开启后模型才可建议改动该状态。角色配置可在工作台的 JSON 编辑页维护。设置、读取和调整建议的字段见 [HTTP API 指南](API.md#npc-状态)。
+
 ## 存档隔离
 
 初始设定在同一游戏内共享。运行中由 `player_id` 和 `character_id` 确定角色记忆的归属，跨场景延续。每个独立存档使用不同的 `player_id`。多个游戏共用数据库且可能复用角色 ID 时，给各游戏的 `player_id` 加上各自的游戏前缀。

@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from backend.memory.retrieval import lexical_score, normalized, terms
+from backend.npc_state import Identifier, StateRule
 
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -62,6 +63,7 @@ def check_ids(entries):
 class CharacterCard(BaseModel):
     model_config = ConfigDict(extra="allow")
     story: list[StoryEntry] = Field(default_factory=list)
+    states: dict[Identifier, StateRule] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def unique_ids(self):
@@ -70,8 +72,11 @@ class CharacterCard(BaseModel):
 
     def install(self, state, character_id):
         # Only the base card can be passed directly to pause and evolution prompts.
-        state.characters[character_id] = self.model_dump(exclude={"story"})
+        state.characters[character_id] = self.model_dump(exclude={"story", "states"})
         state.stories[character_id] = self.story
+        if not hasattr(state, "state_rules"):
+            state.state_rules = {}
+        state.state_rules[character_id] = self.states
 
 
 class World(BaseModel):

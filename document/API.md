@@ -25,6 +25,20 @@
 
 查询行为记录使用 **GET** `/npc/behavior/history?player_id=…&character_id=…`。每项包含原请求 `request`、决定 `behavior` 和 `feedback`，尚未回传时反馈为 null。三个演化接口均由游戏显式触发，可在章节结算等时点分别调用。
 
+## NPC 状态
+
+在角色 JSON 中定义 `states`。游戏端设置某个玩家和 NPC 的状态后，服务会按定义把已设置的数值和描述提供给后续发言与行为选择。首次读取返回 `{"revision":0,"enabled":true,"values":{}}`。
+
+| 接口 | 参数与返回 |
+| --- | --- |
+| `GET /npc/state` | 查询参数 `player_id`、`character_id`。返回 `enabled`、`values` 和 `revision`。 |
+| `POST /npc/state/set` | 传 `player_id`、`character_id`，以及 `enabled` 或部分 `values`，例如 `{"low_mood":5}`。可选 `base_revision`，版本不符返回 409。返回更新后的快照。 |
+| `POST /npc/state/adjust` | 传 `player_id`、`character_id`、`scene_id`、`event`。返回 `assessment`、`base_revision` 和 `changes`，每项包含 `before`、`delta`、`after`。 |
+
+关闭 `enabled` 会停用发言和行为选择的状态上下文。游戏仍可读写快照，或显式请求调整建议。`adjust` 先让模型描述角色感受，再按规则评估数值。无须调整时 `changes` 为空。接受建议时，用建议的 `base_revision` 和各项 `after` 调用 `set` 提交。
+
+工作台「NPC 状态」分组提供这三个操作。默认客栈配置的 `innkeeper` 已定义 `low_mood`，可以先设为 5，再用「玩家还清欠款」试调。
+
 ## 流式对话
 
 调用流式接口后，按换行解析每个 JSON 对象。一次回忆可能依次返回：

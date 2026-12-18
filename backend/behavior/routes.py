@@ -6,6 +6,7 @@ from openai import APIError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from backend import npc_state
 from backend.evolution import store as evolution
 from backend.behavior import store as store
 from backend.world import world_context
@@ -88,12 +89,16 @@ async def decide(state, request):
     query = "\n".join([request.description, *(option.description for option in request.options)])
     facts = dict(**memory, **world_context(state, request, query), description=request.description,
                  options=[option.model_dump() for option in request.options])
+    facts.update(await run_in_threadpool(npc_state.prompt_context, state, request))
+    instructions = ("扮演指定角色，从给定选项中选一个。只返回 JSON 对象，"
+                    "option_key 是所选选项的整数 key，reason 用一句话说明角色为什么这样选。" + store.MEMORY_HINT)
+    if "npc_state" in facts:
+        instructions += npc_state.PROMPT_HINT
     try:
         completion = await state.client.chat.completions.create(
             model="deepseek-flash", response_format={"type": "json_object"},
             reasoning_effort="high", extra_body={"thinking": {"type": "enabled"}},
-            messages=[{"role": "system", "content": "扮演指定角色，从给定选项中选一个。只返回 JSON 对象，"
-                       "option_key 是所选选项的整数 key，reason 用一句话说明角色为什么这样选。" + store.MEMORY_HINT},
+            messages=[{"role": "system", "content": instructions},
                       {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}])
     except APIError as exc:
         raise HTTPException(502, "NPC behavior provider failed") from exc
