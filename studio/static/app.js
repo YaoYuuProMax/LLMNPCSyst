@@ -213,6 +213,7 @@ const inputs={
   message:["玩家消息",3,"例如，今天还能过河吗？"],
   player_returned:["玩家刚刚返回",1,"",[[false,"否"],[true,"是"]]],
   event:["发生的事件",2,"描述角色经历的事情"],
+  character_ids:["接收角色",2,"以逗号或换行分隔角色 ID；输入 all 表示全部角色"],
   key:["标识 key",1,"同一事件或线索使用相同的 key"],
   clue:["隐藏线索",2,"满足条件后才可透露的信息"],
   willingness:["透露意愿",1,"",[[0,"0 · 被问及时说"],[1,"1 · 可以暗示"],[2,"2 · 可以主动说"]]],
@@ -234,9 +235,13 @@ const operations={
   "chat/message/stream":["发送消息（思考或回忆）","message","player_returned"],
   "chat/accost":["主动搭话","player_returned"],
   "chat/wrapup":["结束对话","mode","reason?","message?","player_returned"],
+  "chat/session/open":["开启会话"],
+  "chat/session/active":["查询活跃会话"],
   "chat/session/close":["封存会话"],
   "chat/idle":["记录事件","key","event"],
+  "chat/idle/broadcast":["广播事件","character_ids","key","event"],
   "chat/lead":["添加线索","key","event","clue","willingness","disclose_when","memory_event?"],
+  "chat/lead/status":["查询线索透露状态"],
   "chat/lead/remove":["移除线索","key","memory_event?"],
   "chat/slot":["离开与返回","boundary"],
   "behavior/choose":["行为选择","description","options"],
@@ -250,7 +255,7 @@ const operations={
   "evolution/learn":["学习经验"]
 };
 const op=()=>$("operation").value;
-const sessionOps=new Set(["chat/message","chat/message/stream","chat/accost","chat/wrapup","chat/session/close"]);
+const sessionOps=new Set(["chat/message","chat/message/stream","chat/accost","chat/wrapup","chat/session/open","chat/session/close"]);
 const decisions=new Map();
 const identity=data=>JSON.stringify([data.player_id,data.character_id]);
 const uid=()=>crypto.randomUUID();
@@ -265,12 +270,13 @@ function selectors(){
 }
 function params(){
   $("params").replaceChildren();
-  $("clock").hidden=!op().startsWith("chat/");
+  $("character").disabled=op()==="chat/idle/broadcast";
+  $("clock").hidden=!op().startsWith("chat/")||["chat/session/active","chat/lead/status"].includes(op());
   $("minute").disabled=$("clock").hidden;
   $("scene").disabled=$("clock").hidden&&!["behavior/choose","state/adjust"].includes(op());
   $("sessionField").hidden=!sessionOps.has(op());
   $("sessionId").disabled=$("sessionField").hidden;
-  $("sessionId").required=op()==="chat/session/close";
+  $("sessionId").required=["chat/session/open","chat/session/close"].includes(op());
   for(const spec of operations[op()].slice(1)){
     const key=spec.replace("?","");
     const [label,rows,tip,values]=inputs[key];
@@ -279,6 +285,7 @@ function params(){
     el.required=!spec.endsWith("?");
     if(tip)el.placeholder=tip;
     if(key==="options")el.value="接受\n拒绝";
+    if(key==="character_ids")el.value=$("character").value;
     if(key==="base_revision"){
       el.type="number";
       el.min="0";
@@ -297,9 +304,11 @@ function params(){
   refresh();
 }
 function prepare(){
-  const data={player_id:$("player").value.trim(),character_id:$("character").value};
-  const action=op(), get=action==="behavior/history"||action==="state";
+  const data={player_id:$("player").value.trim()};
+  if(!$("character").disabled)data.character_id=$("character").value;
+  const action=op(), get=["behavior/history","state","chat/session/active","chat/lead/status"].includes(action);
   if(!get&&!action.startsWith("state/"))data.request_id=requestId;
+  if(action==="chat/session/active")data.include_dialogue=true;
   if(!$("scene").disabled)data.scene_id=$("scene").value;
   if(!$("minute").disabled)data.game_minute=Number($("minute").value);
   if(!$("sessionId").disabled&&$("sessionId").value.trim())data.session_id=$("sessionId").value.trim();
@@ -307,6 +316,7 @@ function prepare(){
     const value=el.value.trim();
     if(!el.required&&!value)continue;
     if(el.name==="options")data.options=value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map((description,index)=>({key:index+1,description}));
+    else if(el.name==="character_ids")data.character_ids=value==="all"?"all":value.split(/[,，\r\n]+/).map(x=>x.trim()).filter(Boolean);
     else if(el.name==="willingness")data.willingness=Number(value);
     else if(el.name==="player_returned")data.player_returned=value==="true";
     else if(el.name==="enabled")data.enabled=value==="true";
@@ -363,7 +373,7 @@ async function streamReply(path,data,onDecision){
       if(!line.trim())continue;
       const event=JSON.parse(line);
       if(event.type==="decision")onDecision(event);
-      if(event.type==="error")throw new Error(event.status+" "+event.detail);
+      if(event.type==="error")throw new Error(event.status+" "+(typeof event.detail==="string"?event.detail:pretty(event.detail)));
       if(event.type==="result")return event.result;
     }
   }
@@ -374,7 +384,8 @@ $("api").onsubmit=async e=>{
   if(offline||busy)return;
   const {method,path,data}=prepare(), action=op();
   const entry=document.createElement("details"), head=document.createElement("summary"), body=document.createElement("pre");
-  const label=operations[action][0]+" · "+data.character_id;
+  const target=action==="chat/idle/broadcast"?(data.character_ids==="all"?"全部角色":data.character_ids.join("、")):data.character_id;
+  const label=operations[action][0]+" · "+target;
   entry.open=true;
   entry.append(head,body);
   $("logs").prepend(entry);
@@ -393,11 +404,20 @@ $("api").onsubmit=async e=>{
           body.textContent=pretty(event)+requestDetails;
         })
       : await request(path,method==="GET"?{}:{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
-    head.textContent=label+" · 成功";
+    const incomplete=action==="chat/idle/broadcast"&&!result.recorded;
+    head.textContent=label+(incomplete?" · 未全部成功（可原样重试）":" · 成功");
+    if(incomplete)head.className="error";
     body.textContent=pretty(decision?{decision,result}:result)+requestDetails;
     if(action==="behavior/choose")decisions.set(identity(data),data.request_id);
+    if(action==="chat/session/active"){
+      $("sessionId").value=result.session?.session_id??"";
+      if(result.session&&[...$("scene").options].some(o=>o.value===result.session.scene_id))
+        $("scene").value=result.session.scene_id;
+      if(result.latest_game_minute!==null)
+        $("minute").value=Math.max(Number($("minute").value),result.latest_game_minute);
+    }
     if(action==="chat/message"||action==="chat/message/stream")$("params").querySelector("textarea").value="";
-    requestId=uid();
+    if(!incomplete)requestId=uid();
     preview();
   }catch(err){
     head.textContent=label+" · 失败";

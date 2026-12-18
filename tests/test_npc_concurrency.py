@@ -70,3 +70,26 @@ class ConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(responses[0].json(), responses[1].json())
         model.assert_awaited_once()
         self.assertEqual(pool.db.execute("SELECT COUNT(*) FROM npc_chat_history").fetchone(), (1,))
+
+    async def test_competing_session_opens(self):
+        pool = LocalPool()
+        self.addCleanup(pool.db.close)
+        state = SimpleNamespace(pool=pool, scenes={"inn": {}}, characters={"npc": {}},
+                                gate=RequestGate(), summary_tasks={})
+        payload = dict(player_id="save", character_id="npc", scene_id="inn", game_minute=1)
+        with patch.object(main.app, "state", state):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+                async def open_session(session_id):
+                    return await client.post("/npc/chat/session/open", json={
+                        **payload, "request_id": session_id, "session_id": session_id,
+                    })
+
+                a, b = await asyncio.gather(open_session("a"), open_session("b"))
+                self.assertEqual(sorted([a.status_code, b.status_code]), [200, 409])
+                result = await client.get("/npc/chat/session/active",
+                                          params={"player_id": "save", "character_id": "npc"})
+        winner = "a" if a.status_code == 200 else "b"
+        self.assertEqual(result.json()["session"]["session_id"], winner)
+        self.assertEqual(pool.db.execute(
+            "SELECT COUNT(*) FROM npc_chat_session WHERE end_revision IS NULL").fetchone(), (1,))
+        self.assertEqual(pool.db.execute("SELECT COUNT(*) FROM npc_chat_history").fetchone(), (1,))

@@ -1,4 +1,4 @@
-"""《退潮来信》后端启动器，复用 main.app，并添加本机调试接口。"""
+"""《退潮来信》后端启动器，使用 game3 应用工厂，并添加本机调试接口。"""
 import argparse
 import json
 import os
@@ -74,13 +74,10 @@ def create_app(offline, frontend_port=8020):
     if offline:
         app = FastAPI()
         state = app.state
-        state.world = World.model_validate(main.read_config(ROOT / "world.json"))
-        state.scenes = {SCENE: main.read_config(ROOT / "scenes" / f"{SCENE}.json")}
-        state.characters, state.stories = {}, {}
-        CharacterCard.model_validate(main.read_config(ROOT / "characters" / f"{NPC}.json")).install(state, NPC)
+        state.game, state.config_dir = main.resolve_game("game3")
+        main.load_game_config(state)
     else:
-        main.ACTIVE_GAME = "game3"
-        app = main.app
+        app = main.create_app("game3")
 
     app.add_middleware(
         CORSMiddleware,

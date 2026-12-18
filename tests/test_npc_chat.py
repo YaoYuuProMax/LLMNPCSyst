@@ -31,6 +31,8 @@ class LocalPool:
         self.db.execute("""CREATE TABLE npc_chat_session (
             player_id, character_id, session_id, scene_id, start_revision, start_minute,
             end_revision, end_minute, summary_json, PRIMARY KEY(player_id,character_id,session_id))""")
+        self.db.execute("""CREATE UNIQUE INDEX uq_npc_active_session
+            ON npc_chat_session(player_id,character_id) WHERE end_revision IS NULL""")
         self.db.execute("""CREATE TABLE npc_chat_turn (
             player_id, character_id, session_id, revision, game_minute, player_text, npc_text,
             PRIMARY KEY(player_id,character_id,session_id,revision))""")
@@ -106,7 +108,9 @@ class NpcApiTestCase(unittest.TestCase):
 
 class ChatFlowTest(NpcApiTestCase):
     def test_staged_reply_and_retry(self):
-        self.model("那是五年前的事了。")
+        self.post("lead", game_minute=0, key="flood_year", event="记得水灾", clue="五年前",
+                  willingness=1, disclose_when="问水灾年份")
+        self.model("那是五年前的事了。", keys=["flood_year"])
         final = self.create.return_value
         prelude = "容我想想，那是几时的事来着……"
         decision = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
@@ -120,11 +124,12 @@ class ChatFlowTest(NpcApiTestCase):
         phase, result = map(json.loads, response.text.splitlines())
         self.assertEqual(phase, dict(type="decision", decision="recall", prelude=prelude))
         self.assertEqual(self.prompt()["spoken_prelude"], prelude)
-        self.assertEqual(result, dict(type="result", result=dict(reply="那是五年前的事了。", end_dialogue=False)))
+        self.assertEqual(result, dict(type="result", result=dict(
+            reply="那是五年前的事了。", end_dialogue=False, revealed_lead_keys=["flood_year"])))
         self.assertEqual(json.loads(self.client.post(path, json=payload).text), result)
         self.assertEqual(self.client.post("/npc/chat/message", json=payload).json(), result["result"])
         self.assertEqual(self.create.await_count, 2)
-        self.assertEqual(self.pool.db.execute("SELECT COUNT(*) FROM npc_chat_history").fetchone(), (1,))
+        self.assertEqual(self.pool.db.execute("SELECT COUNT(*) FROM npc_chat_history").fetchone(), (2,))
 
     def test_invalid_pause_decision_falls_back_to_direct_reply(self):
         self.model("早啊。")
@@ -146,7 +151,7 @@ class ChatFlowTest(NpcApiTestCase):
                     disclose_when="问年份", memory_event="你持有了一瓶酒。")
         self.post("lead", **lead)
         self.model("这瓶酒陈了十二年。", keys=["wine"])
-        self.post("message", message="这酒几年了？")
+        self.assertEqual(self.post("message", message="这酒几年了？")["revealed_lead_keys"], ["wine"])
         removal = dict(key="wine", memory_event="你不再持有这瓶酒。", request_id="remove", game_minute=3)
         self.post("lead/remove", **removal)
         self.post("lead/remove", **removal)
@@ -202,8 +207,195 @@ class ChatFlowTest(NpcApiTestCase):
         self.post("accost", player_id="other")
         self.assertEqual(self.prompt()["recent_dialogue"], [])
 
+    def test_lead_status_snapshot_and_replayed_disclosures(self):
+        def snapshot(player="save1"):
+            response = self.client.get("/npc/chat/lead/status", params={
+                "player_id": player, "character_id": "innkeeper",
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            return response.json()
+
+        self.assertEqual(snapshot(), {"revision": 0, "leads": {}})
+        lead = dict(key="wine", event="带酒", clue="十二年陈酿", willingness=2, disclose_when="随时")
+        self.post("lead", **lead)
+        self.post("lead", **{**lead, "key": "news", "clue": "渡船提前"})
+        self.assertEqual(snapshot()["leads"], {"wine": {"revealed": False}, "news": {"revealed": False}})
+        self.assertEqual(snapshot("other")["leads"], {})
+        self.create.assert_not_called()
+        self.model("陈酿十二年。", keys=["wine", "wine"])
+        opening = dict(session_id="talk", request_id="talk-1", game_minute=3)
+        result = self.post("accost", **opening)
+        self.assertEqual(result["revealed_lead_keys"], ["wine"])
+        self.assertEqual(self.post("accost", **opening), result)
+        self.assertEqual(self.create.await_count, 1)
+        self.assertEqual(snapshot(), {"revision": 3, "leads": {
+            "wine": {"revealed": True}, "news": {"revealed": False},
+        }})
+        # Invalid/already revealed keys cannot mutate the persisted state.
+        self.model("还记得那酒吗？", keys=["wine"])
+        self.post("accost", 502, session_id="talk")
+        self.assertEqual(snapshot()["revision"], 3)
+        self.model("渡船提前了，再见。", end=True, keys=["news"])
+        with patch.object(main.sessions, "schedule_summary"):
+            result = self.post("wrapup", mode="required", session_id="talk")
+            self.assertEqual(result["revealed_lead_keys"], ["news"])
+        self.assertEqual(snapshot()["leads"], {"wine": {"revealed": True}, "news": {"revealed": True}})
+        self.post("lead/remove", key="wine")
+        self.assertNotIn("wine", snapshot()["leads"])
+        self.post("lead", **lead)
+        self.assertEqual(snapshot()["leads"]["wine"], {"revealed": False})
+        # Retrying the original turn returns its original delta, not today's status.
+        self.assertEqual(self.post("accost", **opening)["revealed_lead_keys"], ["wine"])
+        self.assertEqual(snapshot()["leads"]["wine"], {"revealed": False})
+
+
+class BroadcastFlowTest(NpcApiTestCase):
+    def setUp(self):
+        super().setUp()
+        main.app.state.characters.update(guest={}, guard={})
+
+    def broadcast(self, character_ids, *, status=200, **fields):
+        payload = dict(request_id="broadcast-1", player_id="save1", scene_id="tavern",
+                       game_minute=10, key="fire", event="厨房着火了。", character_ids=character_ids)
+        response = self.client.post("/npc/chat/idle/broadcast", json={**payload, **fields})
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json()
+
+    def history(self, character_id, player_id="save1"):
+        return main.store.history(self.pool, SimpleNamespace(player_id=player_id, character_id=character_id))
+
+    def test_selected_recipients_and_retry(self):
+        targets = ["innkeeper", "guest", "guest"]
+        expected = dict(recorded=True, results={
+            target: dict(recorded=True, status=200, detail=None) for target in ("innkeeper", "guest")
+        })
+        self.assertEqual(self.broadcast(targets), expected)
+        self.assertEqual(self.broadcast(targets), expected)
+        for target in expected["results"]:
+            record, = self.history(target)
+            self.assertEqual(record[1], "idle")
+            self.assertEqual(record[2]["request_id"], "broadcast-1")
+            self.assertEqual(main.store.conversation_context([record])["idle"]["fire"],
+                             [{"game_minute": 10, "event": "厨房着火了。"}])
+        self.assertEqual(self.history("guard"), [])
+        self.assertEqual(self.history("guest", player_id="other"), [])
+        conflict = self.broadcast(targets, event="不同的新事件")
+        self.assertFalse(conflict["recorded"])
+        self.assertEqual(conflict["results"]["guest"]["status"], 409)
+        self.assertEqual(len(self.history("guest")), 1)
+        self.create.assert_not_called()
+
+    def test_partial_failure_then_retry(self):
+        real_handle = main.handle
+
+        async def intermittent(state, operation, request):
+            if request.character_id == "guest":
+                raise main.HTTPException(503, "NPC service busy")
+            return await real_handle(state, operation, request)
+
+        with patch.object(main, "handle", side_effect=intermittent):
+            first = self.broadcast(["innkeeper", "guest"])
+        self.assertFalse(first["recorded"])
+        self.assertTrue(first["results"]["innkeeper"]["recorded"])
+        self.assertEqual(first["results"]["guest"]["status"], 503)
+        self.assertEqual(self.history("guest"), [])
+        second = self.broadcast(["innkeeper", "guest"])
+        self.assertTrue(second["recorded"])
+        self.assertEqual(len(self.history("innkeeper")), 1)
+        self.assertEqual(len(self.history("guest")), 1)
+        self.create.assert_not_called()
+
+    def test_all_recipients_respect_gate_and_validation(self):
+        main.app.state.gate = main.RequestGate(concurrency=1, max_pending=1)
+        self.broadcast([], status=422)
+        self.broadcast([" "], status=422)
+        self.broadcast("all", status=404, scene_id="unknown")
+        result = self.broadcast("all")
+        self.assertTrue(result["recorded"])
+        self.assertEqual(set(result["results"]), {"innkeeper", "guest", "guard"})
+        self.assertEqual(main.app.state.gate.pending, 0)
+        for target in result["results"]:
+            self.assertEqual(len(self.history(target)), 1)
+        partial = self.broadcast(["innkeeper", "missing"], request_id="broadcast-2", game_minute=11)
+        self.assertFalse(partial["recorded"])
+        self.assertEqual(partial["results"]["missing"]["status"], 404)
+        self.assertTrue(partial["results"]["innkeeper"]["recorded"])
+        self.assertEqual(self.history("missing"), [])
+        self.create.assert_not_called()
+
 
 class SessionFlowTest(NpcApiTestCase):
+    def active(self, **fields):
+        response = self.client.get("/npc/chat/session/active", params={
+            "player_id": "save1", "character_id": "innkeeper", **fields,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        return response.json()
+
+    def test_explicit_open_recover_and_close_orphan(self):
+        self.assertEqual(self.active(), dict(active=False, session=None, latest_revision=0, latest_game_minute=None))
+        opening = dict(session_id="orphan", request_id="open", game_minute=12)
+        self.post("session/open", **opening)
+        self.post("session/open", **opening)
+        self.assertEqual(self.active(include_dialogue=True)["session"], dict(
+            session_id="orphan", scene_id="tavern", start_revision=1, start_minute=12,
+            last_turn_minute=None, dialogue=[],
+        ))
+        self.create.assert_not_called()
+        self.model("你好。")
+        self.post("accost", session_id="orphan", game_minute=13)
+        self.post("idle", key="rain", event="下雨了。", game_minute=18)
+        main.app.state.gate = main.RequestGate()
+        snapshot = self.active(include_dialogue=True)
+        self.assertEqual(snapshot["latest_revision"], 3)
+        self.assertEqual(snapshot["latest_game_minute"], 18)
+        self.assertEqual(snapshot["session"]["last_turn_minute"], 13)
+        self.assertEqual(snapshot["session"]["dialogue"], [
+            {"speaker": "npc", "text": "你好。", "game_minute": 13, "turn_revision": 2},
+        ])
+        self.assertFalse(self.active(player_id="other")["active"])
+        conflict = self.post("session/open", 409, session_id="replacement", game_minute=18)
+        self.assertEqual(conflict["detail"]["code"], "active_session_exists")
+        self.assertEqual(conflict["detail"]["session_id"], "orphan")
+        self.post("accost", 409, game_minute=18)
+        self.post("session/close", 409, session_id="replacement", game_minute=18)
+        closing = dict(session_id="orphan", request_id="close", game_minute=snapshot["latest_game_minute"])
+        with patch.object(main.sessions, "schedule_summary") as schedule:
+            self.post("session/close", **closing)
+            self.assertFalse(self.active()["active"])
+            self.post("session/open", session_id="replacement", game_minute=19)
+            self.post("session/close", **closing)
+            self.post("session/close", 409, session_id="orphan", game_minute=19)
+            self.assertEqual(self.active()["session"]["session_id"], "replacement")
+            self.assertGreaterEqual(schedule.call_count, 2)
+        self.assertEqual(self.create.await_count, 1)
+        self.assertEqual(self.pool.db.execute("SELECT COUNT(*) FROM npc_chat_turn").fetchone(), (1,))
+        self.assertEqual(self.pool.db.execute(
+            "SELECT end_minute FROM npc_chat_session WHERE session_id='orphan'").fetchone(), (18,))
+        self.post("session/open", 409, session_id="orphan", game_minute=19)
+
+    def test_empty_open_and_close_needs_no_model_summary(self):
+        with patch.object(main.sessions, "schedule_summary"):
+            self.post("session/open", session_id="empty")
+            self.post("session/close", session_id="empty")
+        target = SimpleNamespace(player_id="save1", character_id="innkeeper")
+        asyncio.run(main.sessions.summarize_pending(main.app.state, target))
+        summary, = self.pool.db.execute("SELECT summary_json FROM npc_chat_session").fetchone()
+        self.assertEqual(json.loads(summary)["memory_updates"], [])
+        self.assertEqual(json.loads(summary)["retrieval_memories"], [])
+        self.create.assert_not_called()
+
+    def test_active_query_validation(self):
+        for fields, status in [
+            ({"player_id": " ", "character_id": "innkeeper"}, 422),
+            ({"player_id": "save1", "character_id": "missing"}, 404),
+            ({"character_id": "innkeeper"}, 422),
+        ]:
+            response = self.client.get("/npc/chat/session/active", params=fields)
+            self.assertEqual(response.status_code, status, response.text)
+
     def test_pending_summary_recall_and_current_state(self):
         asyncio.run(self.exercise_sessions())
 

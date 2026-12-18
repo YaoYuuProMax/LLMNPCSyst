@@ -17,7 +17,6 @@ from pydantic import BaseModel, ValidationError
 
 from backend import main
 
-CONFIG = main.ROOT / "config" / main.ACTIVE_GAME
 GROUPS = ("world", "scenes", "characters")
 
 
@@ -28,12 +27,12 @@ class Edit(BaseModel):
     data: dict
 
 
-def target(group, key):
+def target(config, group, key):
     if (not re.fullmatch(r"[\w-]{1,64}", key) or
             re.fullmatch(r"(?i:con|prn|aux|nul|com\d|lpt\d)", key)
             or (group == "world" and key != "world")):
         raise HTTPException(422, "无效 ID，请使用 1–64 个文字、数字、下划线或短横线")
-    path = (CONFIG if group == "world" else CONFIG / group) / f"{key}.json"
+    path = (config if group == "world" else config / group) / f"{key}.json"
     if path.resolve() != path.absolute():
         raise HTTPException(403, "请勿使用链接目录或文件")
     return path
@@ -43,8 +42,8 @@ def version(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def save(edit):
-    path = target(edit.group, edit.key)
+def save(config, edit):
+    path = target(config, edit.group, edit.key)
     required = ("name", "persona", "personality") if edit.group == "characters" else ("description",)
     for field in required:
         value = edit.data.get(field)
@@ -79,16 +78,25 @@ def save(edit):
     return version(raw)
 
 
-def create_app(offline=False):
+def create_app(game=None, offline=False):
+    # Preserve the previous create_app(True) offline shorthand.
+    if isinstance(game, bool):
+        offline, game = game, None
+    npc_app = main.create_app(game)
+    config = npc_app.state.config_dir
+
     @asynccontextmanager
     async def lifespan(app):
         if offline:
             yield
         else:
-            async with main.lifespan(main.app):
+            async with npc_app.router.lifespan_context(npc_app):
                 yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.game = npc_app.state.game
+    app.state.config_dir = config
+    app.state.npc_app = npc_app
 
     @app.middleware("http")
     async def local(request: Request, call_next):
@@ -108,11 +116,11 @@ def create_app(offline=False):
     async def configs():
         items = []
         for group in GROUPS:
-            keys = ["world"] if group == "world" else sorted(p.stem for p in (CONFIG / group).glob("*.json"))
+            keys = ["world"] if group == "world" else sorted(p.stem for p in (config / group).glob("*.json"))
             for key in keys:
-                raw = target(group, key).read_bytes()
+                raw = target(config, group, key).read_bytes()
                 items.append(dict(group=group, key=key, version=version(raw), data=json.loads(raw)))
-        return dict(game=main.ACTIVE_GAME, offline=offline, items=items)
+        return dict(game=npc_app.state.game, offline=offline, items=items)
 
     @app.put("/studio/config")
     async def update(edit: Edit, request: Request):
@@ -125,28 +133,33 @@ def create_app(offline=False):
                 card = main.CharacterCard.model_validate(edit.data)
         except ValidationError as exc:
             raise HTTPException(422, str(exc)) from exc
-        revision = save(edit)
+        revision = save(config, edit)
         if not offline:
             if edit.group == "world":
-                main.app.state.world = world
+                npc_app.state.world = world
             elif edit.group == "characters":
-                card.install(main.app.state, edit.key)
+                card.install(npc_app.state, edit.key)
             else:
-                getattr(main.app.state, edit.group)[edit.key] = edit.data
+                getattr(npc_app.state, edit.group)[edit.key] = edit.data
         return {"version": revision}
 
     app.mount("/studio", StaticFiles(directory=Path(__file__).resolve().parent / "static", html=True))
-    app.mount("/", main.app)
+    app.mount("/", npc_app)
     return app
 
 
 def run():
     parser = argparse.ArgumentParser()
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--game", help="游戏配置目录名，默认读取 NPC_GAME（未设置时 game1）")
     parser.add_argument("--port", type=int, default=8010)
     args = parser.parse_args()
-    print(f"NPC Studio  http://127.0.0.1:{args.port}/studio/")
-    uvicorn.run(create_app(args.offline), host="127.0.0.1", port=args.port, proxy_headers=False)
+    try:
+        app = create_app(args.game, offline=args.offline)
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(f"NPC Studio [{app.state.game}]  http://127.0.0.1:{args.port}/studio/")
+    uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False)
 
 
 if __name__ == "__main__":

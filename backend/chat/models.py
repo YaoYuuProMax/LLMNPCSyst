@@ -1,18 +1,21 @@
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 
 
-class ChatRequest(BaseModel):
+class ChatRequestBase(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     request_id: str = Field(min_length=1, max_length=64, description="同一次请求重试时复用此 ID")
     player_id: str = Field(min_length=1, max_length=64, description="标识玩家在当前存档中的身份")
-    character_id: str = Field(min_length=1, max_length=64)
     scene_id: str = Field(min_length=1, max_length=64)
     game_minute: int = Field(ge=0, description="从游戏起点累计的分钟数")
+
+
+class ChatRequest(ChatRequestBase):
+    character_id: str = Field(min_length=1, max_length=64)
 
 
 class SpeechRequest(ChatRequest):
@@ -27,6 +30,26 @@ class MessageRequest(SpeechRequest):
 class IdleRequest(ChatRequest):
     key: str = Field(min_length=1, max_length=64, coerce_numbers_to_str=True)
     event: str = Field(min_length=1, max_length=4000)
+
+
+class IdleBroadcastRequest(ChatRequestBase):
+    character_ids: Union[
+        Literal["all"],
+        Annotated[list[Annotated[str, Field(min_length=1, max_length=64)]], Field(min_length=1)],
+    ] = Field(description="接收事件的角色 ID 列表，或字符串 all（所有已配置角色）")
+    key: str = Field(min_length=1, max_length=64, coerce_numbers_to_str=True)
+    event: str = Field(min_length=1, max_length=4000)
+
+
+class BroadcastRecipientResult(BaseModel):
+    recorded: bool
+    status: int
+    detail: Optional[Union[str, dict]] = None
+
+
+class BroadcastReceipt(BaseModel):
+    recorded: bool = Field(description="是否全部接收者均已成功记录")
+    results: dict[str, BroadcastRecipientResult]
 
 
 class LeadRequest(IdleRequest):
@@ -47,8 +70,42 @@ class SlotRequest(ChatRequest):
     boundary: Literal["left", "returned"]
 
 
+class SessionOpenRequest(ChatRequest):
+    session_id: str = Field(min_length=1, max_length=64)
+
+
 class SessionCloseRequest(ChatRequest):
     session_id: str = Field(min_length=1, max_length=64)
+
+
+class SessionTarget(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    player_id: str = Field(min_length=1, max_length=64)
+    character_id: str = Field(min_length=1, max_length=64)
+
+
+class SessionDialogueLine(BaseModel):
+    game_minute: int
+    speaker: Literal["player", "npc"]
+    text: str
+    turn_revision: int
+
+
+class ActiveSession(BaseModel):
+    session_id: str
+    scene_id: str
+    start_revision: int
+    start_minute: int
+    last_turn_minute: Optional[int]
+    dialogue: Optional[list[SessionDialogueLine]] = None
+
+
+class ActiveSessionSnapshot(BaseModel):
+    active: bool
+    session: Optional[ActiveSession]
+    latest_revision: int
+    latest_game_minute: Optional[int]
 
 
 class WrapupRequest(SpeechRequest):
@@ -60,11 +117,21 @@ class WrapupRequest(SpeechRequest):
 class SpeechResult(BaseModel):
     reply: Optional[str]
     end_dialogue: bool
+    revealed_lead_keys: list[str] = Field(default_factory=list, description="本次正式台词中新透露的线索 key")
 
 
 class ModelReply(SpeechResult):
     model_config = ConfigDict(extra="forbid", strict=True)
     revealed_lead_keys: list[str]
+
+
+class LeadStatus(BaseModel):
+    revealed: bool
+
+
+class LeadStatusSnapshot(BaseModel):
+    revision: int
+    leads: dict[str, LeadStatus]
 
 
 class PauseDecision(BaseModel):

@@ -2,13 +2,14 @@ import asyncio
 import json
 import logging
 import os
+import re
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from anyio import CancelScope
 import pymysql
 from dbutils.pooled_db import PooledDB
 from dotenv import load_dotenv
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from openai import APIError, AsyncOpenAI, DEFAULT_TIMEOUT
 from pydantic import ValidationError
@@ -19,8 +20,10 @@ from backend.behavior import store as npc_behavior_store
 from backend.behavior.routes import router as behavior_router
 from backend.chat import store
 from backend.chat.models import (
-    EventReceipt, IdleRequest, LeadRemovalRequest, LeadRequest, MessageRequest, ModelReply, PauseDecision,
-    SessionCloseRequest, SessionDecision, SlotRequest, SpeechRequest, SpeechResult, WrapupRequest,
+    ActiveSessionSnapshot, BroadcastReceipt, EventReceipt, IdleBroadcastRequest, IdleRequest,
+    LeadRemovalRequest, LeadRequest, LeadStatusSnapshot, MessageRequest,
+    ModelReply, PauseDecision, SessionCloseRequest, SessionDecision, SessionOpenRequest, SessionTarget,
+    SlotRequest, SpeechRequest, SpeechResult, WrapupRequest,
 )
 from backend.concurrency import RequestGate
 from backend.evolution import store as evolution
@@ -33,26 +36,43 @@ from backend.state_routes import router as state_router
 from backend.world import CharacterCard, World, world_context
 
 ROOT = PROJECT_ROOT
-ACTIVE_GAME = "game1"
 load_dotenv(ROOT / ".env")
+DEFAULT_GAME = "game1"
+ACTIVE_GAME = os.getenv("NPC_GAME", DEFAULT_GAME)
 
 
 def read_config(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def resolve_game(game=None):
+    game = os.getenv("NPC_GAME", DEFAULT_GAME) if game is None else game
+    if not isinstance(game, str) or not re.fullmatch(r"[\w-]{1,64}", game):
+        raise ValueError("NPC_GAME must be a game directory name (letters, numbers, underscores, hyphens)")
+    config = (ROOT / "config").resolve() / game
+    if config.resolve() != config:
+        raise ValueError("NPC_GAME must not point to a linked directory")
+    if not config.is_dir() or not (config / "world.json").is_file():
+        raise ValueError(f"Game config not found: {config}")
+    return game, config
+
+
+def load_game_config(state):
+    config = state.config_dir
+    state.world = World.model_validate(read_config(config / "world.json"))
+    state.scenes = {p.stem: read_config(p) for p in (config / "scenes").glob("*.json")}
+    state.characters = {}
+    state.stories = {}
+    state.state_rules = {}
+    for path in (config / "characters").glob("*.json"):
+        CharacterCard.model_validate(read_config(path)).install(state, path.stem)
+
+
 @asynccontextmanager
 async def lifespan(app):
     app.state.gate = RequestGate(int(os.getenv("NPC_CONCURRENCY", "8")),
                                  int(os.getenv("NPC_MAX_PENDING", "64")))
-    config = ROOT / "config" / ACTIVE_GAME
-    app.state.world = World.model_validate(read_config(config / "world.json"))
-    app.state.scenes = {p.stem: read_config(p) for p in (config / "scenes").glob("*.json")}
-    app.state.characters = {}
-    app.state.stories = {}
-    app.state.state_rules = {}
-    for path in (config / "characters").glob("*.json"):
-        CharacterCard.model_validate(read_config(path)).install(app.state, path.stem)
+    load_game_config(app.state)
     pool = PooledDB(pymysql, maxconnections=5, blocking=True, host="127.0.0.1",
                     port=int(os.getenv("MYSQL_PORT", "3307")), user="npc",
                     password=os.environ["MYSQL_PASSWORD"], database="llmnpc",
@@ -92,7 +112,6 @@ async def lifespan(app):
         pool.close()
 
 
-app = FastAPI(lifespan=lifespan)
 router = APIRouter(prefix="/npc/chat", tags=["NPC chat"])
 
 INSTRUCTIONS = """
@@ -172,8 +191,7 @@ async def decide_session_reply(state, request, candidates, memories, state_conte
     return decision
 
 
-async def generate(operation, request, context, pause=None):
-    state = app.state
+async def generate(state, operation, request, context, pause=None):
     situation = context.get("current_situation", context)
     if request.player_returned:
         situation = {**situation, "last_slot_minutes": {
@@ -238,17 +256,18 @@ recalled_session 是本次才调出的历史原话，时间、场景、说话人
     return result.model_dump(exclude={"revealed_lead_keys"}), result.revealed_lead_keys
 
 
-async def handle(operation, request):
-    events = chat_events(operation, request)
+async def handle(state, operation, request):
+    events = chat_events(state, operation, request)
     try:
         return (await events.__anext__())["result"]
     finally:
         await events.aclose()
 
 
-async def chat_events(operation, request, staged=False):
-    state = app.state
-    if request.scene_id not in state.scenes or request.character_id not in state.characters:
+async def chat_events(state, operation, request, staged=False):
+    # Closing only seals stored data; it does not need a still-configured scene.
+    if request.character_id not in state.characters or (
+            operation != "session_close" and request.scene_id not in state.scenes):
         raise HTTPException(404, "Unknown scene or character")
     async with state.gate.hold(request):
         rows = await run_in_threadpool(store.history, state.pool, request)
@@ -268,10 +287,12 @@ async def chat_events(operation, request, staged=False):
             raise HTTPException(404, "Active lead not found")
         history_sessions = []
         active = None
-        if session_id:
-            history_sessions = await run_in_threadpool(session_store.list_sessions, state.pool, request)
+        if session_id or operation in {"message", "accost", "wrapup"}:
+            history_sessions = await run_in_threadpool(
+                session_store.list_sessions, state.pool, request, active_only=not session_id,
+            )
             active = session_store.validate_session(history_sessions, operation, request)
-        if operation in {"idle", "lead", "lead_remove", "slot", "session_close"}:
+        if operation in {"idle", "lead", "lead_remove", "slot", "session_open", "session_close"}:
             response, revealed = {"recorded": True}, []
         elif session_id:
             context, candidates = await run_in_threadpool(
@@ -280,7 +301,7 @@ async def chat_events(operation, request, staged=False):
             state_context = await run_in_threadpool(npc_state.prompt_context, state, request)
             context.update(state_context)
             if operation == "message" or (operation == "wrapup" and request.message):
-                draft = asyncio.create_task(generate(operation, request, context))
+                draft = asyncio.create_task(generate(state, operation, request, context))
                 try:
                     hits = await memory_retrieval.search(state, request, history_sessions)
                     hit_sessions = {item["session_id"] for item in hits}
@@ -306,7 +327,7 @@ async def chat_events(operation, request, staged=False):
                             evidence = []
                         if evidence:
                             context["retrieved_memories"] = evidence
-                        response, revealed = await generate(operation, request, context, pause)
+                        response, revealed = await generate(state, operation, request, context, pause)
                     else:
                         response, revealed = await draft
                 finally:
@@ -314,7 +335,7 @@ async def chat_events(operation, request, staged=False):
                         draft.cancel()
                     await asyncio.gather(draft, return_exceptions=True)
             else:
-                response, revealed = await generate(operation, request, context)
+                response, revealed = await generate(state, operation, request, context)
         else:
             context = await run_in_threadpool(evolution.context, state.pool, request, rows)
             context.update(await run_in_threadpool(npc_state.prompt_context, state, request))
@@ -322,7 +343,7 @@ async def chat_events(operation, request, staged=False):
             if staged:
                 pause = await decide_pause(state, request, context)
                 yield {"type": "decision", **pause.model_dump()}
-            response, revealed = await generate(operation, request, context, pause)
+            response, revealed = await generate(state, operation, request, context, pause)
         revision = rows[-1][0] + 1 if rows else 1
         result = await run_in_threadpool(store.append, state.pool, revision, operation, request, response, revealed, active)
         if session_id and (operation == "session_close" or response.get("end_dialogue") or any(
@@ -332,8 +353,8 @@ async def chat_events(operation, request, staged=False):
 
 
 @router.post("/message", response_model=SpeechResult)
-async def send_player_message(request: MessageRequest):
-    return await handle("message", request)
+async def send_player_message(request: MessageRequest, http: Request):
+    return await handle(http.app.state, "message", request)
 
 
 class ChatStream(StreamingResponse):
@@ -346,9 +367,10 @@ class ChatStream(StreamingResponse):
 
 
 @router.post("/message/stream", response_class=ChatStream)
-async def stream_player_message(request: MessageRequest):
+async def stream_player_message(request: MessageRequest, http: Request):
+    state = http.app.state
     async def stream():
-        events = chat_events("message", request, staged=True)
+        events = chat_events(state, "message", request, staged=True)
         try:
             async for event in events:
                 yield json.dumps(event, ensure_ascii=False) + "\n"
@@ -362,41 +384,124 @@ async def stream_player_message(request: MessageRequest):
 
 
 @router.post("/idle", response_model=EventReceipt)
-async def record_idle_event(request: IdleRequest):
-    return await handle("idle", request)
+async def record_idle_event(request: IdleRequest, http: Request):
+    return await handle(http.app.state, "idle", request)
+
+
+@router.post("/idle/broadcast", response_model=BroadcastReceipt)
+async def broadcast_idle_event(request: IdleBroadcastRequest, http: Request):
+    state = http.app.state
+    if request.scene_id not in state.scenes:
+        raise HTTPException(404, "Unknown scene")
+    targets = (sorted(state.characters) if request.character_ids == "all"
+               else list(dict.fromkeys(request.character_ids)))
+    if not targets:
+        raise HTTPException(422, "No characters to receive the event")
+
+    common = request.model_dump(exclude={"character_ids"})
+
+    async def deliver(character_id):
+        try:
+            # The same request_id is already scoped to (player, character) in
+            # the journal. Reusing the standard idle path also preserves its
+            # game-time checks, locking and replay semantics.
+            await handle(state, "idle", IdleRequest(**common, character_id=character_id))
+            return {"recorded": True, "status": 200}
+        except HTTPException as exc:
+            return {"recorded": False, "status": exc.status_code, "detail": exc.detail}
+        except Exception:
+            logging.getLogger("uvicorn.error").exception("NPC broadcast delivery failed for %s", character_id)
+            return {"recorded": False, "status": 500, "detail": "Could not record event"}
+
+    # Do not enqueue a whole large broadcast at once. Each group is bounded by
+    # the existing gate, and ordinary requests continue sharing that capacity.
+    results = {}
+    width = state.gate.concurrency
+    for start in range(0, len(targets), width):
+        group = targets[start:start + width]
+        delivered = await asyncio.gather(*(deliver(character_id) for character_id in group))
+        results.update(zip(group, delivered))
+    return {"recorded": all(result["recorded"] for result in results.values()), "results": results}
 
 
 @router.post("/lead", response_model=EventReceipt)
-async def register_dialogue_lead(request: LeadRequest):
-    return await handle("lead", request)
+async def register_dialogue_lead(request: LeadRequest, http: Request):
+    return await handle(http.app.state, "lead", request)
 
 
 @router.post("/lead/remove", response_model=EventReceipt)
-async def remove_dialogue_lead(request: LeadRemovalRequest):
-    return await handle("lead_remove", request)
+async def remove_dialogue_lead(request: LeadRemovalRequest, http: Request):
+    return await handle(http.app.state, "lead_remove", request)
+
+
+@router.get("/lead/status", response_model=LeadStatusSnapshot)
+async def get_lead_status(
+    http: Request,
+    response: Response,
+    player_id: str = Query(min_length=1, max_length=64, pattern=r"\S"),
+    character_id: str = Query(min_length=1, max_length=64, pattern=r"\S"),
+):
+    target = SessionTarget(player_id=player_id, character_id=character_id)
+    state = http.app.state
+    if target.character_id not in state.characters:
+        raise HTTPException(404, "Unknown character")
+    response.headers["Cache-Control"] = "no-store"
+    return await run_in_threadpool(store.lead_status, state.pool, target)
 
 
 @router.post("/slot", response_model=EventReceipt)
-async def record_dialogue_boundary(request: SlotRequest):
-    return await handle("slot", request)
+async def record_dialogue_boundary(request: SlotRequest, http: Request):
+    return await handle(http.app.state, "slot", request)
 
 
 @router.post("/session/close", response_model=EventReceipt)
-async def close_chat_session(request: SessionCloseRequest):
-    return await handle("session_close", request)
+async def close_chat_session(request: SessionCloseRequest, http: Request):
+    return await handle(http.app.state, "session_close", request)
+
+
+@router.post("/session/open", response_model=EventReceipt)
+async def open_chat_session(request: SessionOpenRequest, http: Request):
+    return await handle(http.app.state, "session_open", request)
+
+
+@router.get("/session/active", response_model=ActiveSessionSnapshot)
+async def get_active_chat_session(
+    http: Request,
+    response: Response,
+    player_id: str = Query(min_length=1, max_length=64, pattern=r"\S"),
+    character_id: str = Query(min_length=1, max_length=64, pattern=r"\S"),
+    include_dialogue: bool = False,
+):
+    # Read the committed database, not an in-memory connection or request gate.
+    # The caller can use the persisted clock to resume or explicitly close.
+    target = SessionTarget(player_id=player_id, character_id=character_id)
+    state = http.app.state
+    if target.character_id not in state.characters:
+        raise HTTPException(404, "Unknown character")
+    response.headers["Cache-Control"] = "no-store"
+    return await run_in_threadpool(session_store.active_snapshot, state.pool, target, include_dialogue)
 
 
 @router.post("/accost", response_model=SpeechResult)
-async def generate_npc_opening(request: SpeechRequest):
-    return await handle("accost", request)
+async def generate_npc_opening(request: SpeechRequest, http: Request):
+    return await handle(http.app.state, "accost", request)
 
 
 @router.post("/wrapup", response_model=SpeechResult)
-async def consider_dialogue_ending(request: WrapupRequest):
-    return await handle("wrapup", request)
+async def consider_dialogue_ending(request: WrapupRequest, http: Request):
+    return await handle(http.app.state, "wrapup", request)
 
 
-app.include_router(router)
-app.include_router(behavior_router)
-app.include_router(evolution_router)
-app.include_router(state_router)
+def create_app(game=None):
+    game, config_dir = resolve_game(game)
+    application = FastAPI(lifespan=lifespan)
+    application.state.game = game
+    application.state.config_dir = config_dir
+    application.include_router(router)
+    application.include_router(behavior_router)
+    application.include_router(evolution_router)
+    application.include_router(state_router)
+    return application
+
+
+app = create_app()

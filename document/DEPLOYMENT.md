@@ -10,6 +10,7 @@
    MYSQL_PASSWORD=replace_with_your_database_password
    DEEPSEEK_API_KEY=replace_with_your_deepseek_key
    MYSQL_PORT=3307
+   NPC_GAME=game1
    ```
 
 2. 首次部署创建虚拟环境并安装依赖。已有环境可以跳过创建步骤。
@@ -34,7 +35,11 @@
 
 看到 `Application startup complete` 后，打开 [交互式 API 文档](http://127.0.0.1:8000/docs)。默认部署供同机游戏端访问，基础地址为 `http://127.0.0.1:8000`。Compose 负责 MySQL，API 在宿主机运行。MySQL 初始化后将存档保存在 Docker 命名卷中。
 
+选择其它游戏时可以修改 `.env` 中的 `NPC_GAME`，也可以在启动前用 PowerShell 设置 `$env:NPC_GAME = 'game2'`，进程环境变量优先于 `.env`。后端支持工厂启动方式 `python -m uvicorn main:create_app --factory --host 127.0.0.1 --port 8000`，同样读取该环境变量。详见[配置指南](CONFIGURATION.md)。
+
 日常停止 API 用 Ctrl+C，停止数据库用 `docker compose stop mysql`。再次启动时重复步骤 3、4。`docker compose down -v` 会删除 `mysql_data` 及其中的存档。已有卷沿用初始化时的数据库密码，单独修改 `.env` 不会更新数据库用户密码。
+
+升级到显式会话生命周期版本时，后端启动会自动为已有的 `npc_chat_session` 表补充活跃会话唯一约束，不需要重建数据库或清空原会话。旧存档如果异常地为同一玩家/NPC 保存了多个活跃会话，迁移会失败而不是擅自删除或封存它们。正常暂停或服务重启不会让会话自动结束，游戏可通过活跃会话接口恢复或封存。
 
 ## 并发配置
 

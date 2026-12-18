@@ -4,7 +4,7 @@
 
 游戏只有雁汀退信局的一扇夜窗和拆信员沈砚秋。在线运行前请按[部署指南](../../document/DEPLOYMENT.md)安装依赖并配置凭据。请在项目根目录打开两个终端。
 
-**终端一** 启动 NPC 后端（默认 8000）。`examples.tide_letters.tide_backend` 在本进程选择 game3，复用 `backend.main.app` 并添加本机调试接口。不要再额外启动 main:app。
+**终端一** 启动 NPC 后端（默认 8000）。`examples.tide_letters.tide_backend` 使用 `backend.main.create_app("game3")` 创建独立服务，并添加本机调试接口。不要再额外启动 main:app。
 
 ```powershell
 docker compose up -d mysql

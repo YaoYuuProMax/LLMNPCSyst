@@ -1,6 +1,19 @@
 # 游戏配置
 
-从 [config/template/](../config/template/) 复制一份配置到 `config/<游戏目录>/`，将 [backend/main.py](../backend/main.py) 的 `ACTIVE_GAME` 设为该目录名。每个后端进程加载一套游戏配置。直接修改文件后重启后端。使用 [NPC Studio](../studio/README.md) 保存时，在线工作台内的 NPC 服务会立即加载修改。
+从 [config/template/](../config/template/) 复制一份配置到 `config/<游戏目录>/`，在根目录 `.env` 或启动进程的环境变量中设置 `NPC_GAME` 为该目录名。未设置时默认加载 `game1`。无需修改 Python 源码。直接修改文件后重启后端。使用 [NPC Studio](../studio/README.md) 保存时，在线工作台内的 NPC 服务会立即加载修改。
+
+## 选择游戏与应用工厂
+
+```python
+from main import create_app
+
+app = create_app("game2")  # 显式指定，优先于 NPC_GAME
+# app = create_app()     # 从环境变量读取
+```
+
+工厂返回新的 FastAPI 实例，在自己的生命周期内加载对应的世界、场景、角色以及状态规则，并维护独立的运行时队列和客户端。默认 `uvicorn main:app` 仍然可直接使用。Studio 也支持 `--game game2`，或者通过 `studio.server.create_app("game2", offline=True)` 创建指定游戏的工作台。
+
+游戏目录名必须存在于 `config/` 下。工厂隔离的是配置与运行时状态，现有 MySQL 表仍按 `player_id`、`character_id` 保存记忆，没有新增游戏 ID 数据库列。使用同一数据库运行不同游戏时，应为各游戏的存档生成独立的 `player_id`（例如 `game2-save-001`），避免复用同名角色的记忆。
 
 配置使用 UTF-8 JSON。场景和角色的文件名去掉 `.json` 后分别是请求中的 `scene_id` 和 `character_id`。
 

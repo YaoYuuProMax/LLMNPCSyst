@@ -29,7 +29,7 @@
 
 ### 1. 写一个角色
 
-在 `config/` 下将 [template](config/template/) 复制为一个新目录，例如 `my_game`。在 [backend/main.py](backend/main.py) 中将 `ACTIVE_GAME` 设为 `"my_game"`。
+在 `config/` 下将 [template](config/template/) 复制为一个新目录，例如 `my_game`。在根目录的 `.env` 中设置 `NPC_GAME=my_game`（未设置时默认为 `game1`），无需修改 Python 源码。
 
 | 文件 | 写什么 | 以渡口为例 |
 | --- | --- | --- |
@@ -51,7 +51,7 @@
 
 </details>
 
-可以直接编辑文件，也可以在安装 Python 依赖后运行 `python studio.py --offline`，打开 [NPC Studio](http://127.0.0.1:8010/studio/) 编辑并保存。场景和角色文件的名称去掉 `.json` 后就是 API 使用的 ID。具体字段见[游戏配置](document/CONFIGURATION.md)。
+可以直接编辑文件，也可以在安装 Python 依赖后运行 `python studio.py --game my_game --offline`，打开 [NPC Studio](http://127.0.0.1:8010/studio/) 编辑并保存。场景和角色文件的名称去掉 `.json` 后就是 API 使用的 ID。具体字段见[游戏配置](document/CONFIGURATION.md)。
 
 ### 2. 启动 NPC 后端
 

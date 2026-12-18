@@ -8,6 +8,13 @@ from tests.test_npc_chat import NpcApiTestCase
 
 
 class ManuscriptTest(unittest.TestCase):
+    def test_online_factory_uses_game3_without_mutating_default(self):
+        default_game = main.app.state.game
+        app = tide.create_app(False)
+        self.assertIsNot(app, main.app)
+        self.assertEqual(app.state.game, "game3")
+        self.assertEqual(main.app.state.game, default_game)
+
     def test_long_sealed_paragraph(self):
         chunks = list(tide.entries("【密封】" + "这是一段密档。" * 250, False, {}))
         self.assertGreater(len(chunks), 2)

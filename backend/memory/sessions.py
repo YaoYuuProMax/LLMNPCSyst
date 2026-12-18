@@ -131,6 +131,12 @@ async def summarize_pending(state, request):
             return
         existing = store.personal_memories([item for item in closed if item.end_revision < session.end_revision])
         transcript = await run_in_threadpool(store.transcript, state.pool, request, session, with_revision=True)
+        if not transcript:
+            # A game may crash after opening a session but before any dialogue.
+            # Do not ask a model to invent a memory for an empty interaction.
+            await run_in_threadpool(store.save_summary, state.pool, request, session,
+                                    dict(summary="本轮未发生对话。", memory_updates=[], retrieval_memories=[]))
+            continue
         rows = await run_in_threadpool(chat.history, state.pool, request)
         events = [event for revision, event in game_events(rows)
                   if session.start_revision <= revision <= session.end_revision]

@@ -57,7 +57,7 @@ class StateTest(NpcApiTestCase):
         self.assertEqual(self.client.post("/npc/behavior/choose", json=dict(choice, request_id="second")).status_code, 200)
         self.assertNotIn("npc_state", self.prompt())
         self.model("早上好")
-        self.post("message", message="早")
+        self.post("message", message="早", session_id="state-demo")
         self.assertNotIn("npc_state", self.prompt())
         self.assertEqual(self.read_state()["values"], updated["values"])
 

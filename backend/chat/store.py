@@ -7,6 +7,7 @@ from backend.memory import store as sessions
 from backend.paths import SCHEMA_DIR
 
 SCHEMA = SCHEMA_DIR / "002_npc_chat.sql"
+SPEECH_OPERATIONS = {"message", "accost", "wrapup"}
 
 
 def initialize(pool):
@@ -26,30 +27,40 @@ def history(pool, request):
                 for revision, operation, payload, response, keys in cursor.fetchall()]
 
 
+def public_result(operation, response, revealed):
+    # The journal already has an authoritative revealed_keys_json column.
+    # Reconstruct the public response for both old and newly written records.
+    if operation in SPEECH_OPERATIONS:
+        return {**response, "revealed_lead_keys": list(dict.fromkeys(revealed))}
+    return response
+
+
 def previous_result(rows, operation, request, pool=None):
-    for revision, saved_operation, payload, response, _ in rows:
+    for revision, saved_operation, payload, response, revealed in rows:
         if payload["request_id"] == request.request_id:
             incoming = request.model_dump()
             for field in ("memory_event", "session_id"):
                 if field not in payload and incoming.get(field) is None:
                     incoming.pop(field, None)
             if saved_operation == operation and payload.get("session_id") == incoming.get("session_id") and (
-                    payload.get("session_id") and "reply" not in response and operation != "session_close"):
+                    payload.get("session_id") and "reply" not in response
+                    and operation not in {"session_open", "session_close"}):
                 player, npc = sessions.read_turn(pool, request, revision)
                 if "message" in incoming:
                     payload = {**payload, "message": player}
                 response = {**response, "reply": npc}
             if operation == saved_operation and incoming == payload:
-                return response
+                return public_result(operation, response, revealed)
             raise HTTPException(409, "request_id already used for a different request")
     return None
 
 
 def append(pool, revision, operation, request, response, revealed, active_session=None):
+    revealed = list(dict.fromkeys(revealed))
     session_id = getattr(request, "session_id", None)
     payload = request.model_dump()
     journal_response = response
-    if session_id and operation != "session_close":
+    if session_id and operation not in {"session_open", "session_close"}:
         payload.pop("message", None)
         journal_response = {key: value for key, value in response.items() if key != "reply"}
     try:
@@ -79,7 +90,14 @@ def append(pool, revision, operation, request, response, revealed, active_sessio
         if cached is not None:
             return cached
         raise HTTPException(409, "Chat history changed; retry with the same request_id") from exc
-    return response
+    return public_result(operation, response, revealed)
+
+
+def lead_status(pool, request):
+    rows = history(pool, request)
+    leads = conversation_context(rows)["leads"]
+    return dict(revision=rows[-1][0] if rows else 0,
+                leads={key: {"revealed": lead["revealed"]} for key, lead in leads.items()})
 
 
 def conversation_context(rows, covered=0):
